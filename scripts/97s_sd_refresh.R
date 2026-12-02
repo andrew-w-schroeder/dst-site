@@ -165,13 +165,16 @@ for (i in seq_len(nrow(gm))) {
   sk <- dk_rows |> filter(game_id == g$game_id) |> mutate(key = own_key(player_name)) |> distinct(key, team, .keep_all = TRUE)
   pool <- pool |> left_join(sk |> select(key, team, dk_proj, inj_out), by = c("key", "team"))
   ks <- k_espn |> filter(team %in% c(g$home_team, g$away_team))
+  ## Andrew 2026-12-02 (Tucker at 2.8): the combo's "no DK average" term (-5.35) is for backup kickers who rarely kick. The kicker
+  ## page's starter with no DK average this season (a signing, an elevated practice-squad kicker) uses his kicker-page projection
+  ## as his average instead.
   ## starter K = the kicker page's starter when DK lists him; else the highest-salary K (one only: ties broken by DK average)
   pool <- pool |> left_join(k_names, by = "team") |> group_by(team) |>
     mutate(k_hit = pos == "K" & !is.na(k_key) & key == k_key, k_rank = ifelse(pos == "K", rank(-(salary + 1e-3 * coalesce(avg_points, 0)), ties.method = "first"), NA),
            k_start = pos == "K" & (if (any(k_hit)) k_hit else k_rank == min(c(k_rank, Inf), na.rm = TRUE))) |> ungroup() |> select(-k_key, -k_hit, -k_rank) |>
     left_join(ks, by = "team") |> left_join(dst_v |> filter(game_id == g$game_id) |> select(team, dst_proj), by = "team") |>
     mutate(proj = case_when(out | inj_out %in% TRUE ~ NA_real_, pos %in% c("QB", "RB", "WR", "TE") ~ dk_proj,
-                            pos == "K" & k_start & !is.na(k_espn) ~ pmax(k_combo(k_espn, salary, avg_points), 0), pos == "DST" ~ dst_proj, TRUE ~ NA_real_),
+                            pos == "K" & k_start & !is.na(k_espn) ~ pmax(k_combo(k_espn, salary, ifelse(is.na(avg_points) | avg_points <= 0, k_espn, avg_points)), 0), pos == "DST" ~ dst_proj, TRUE ~ NA_real_),
            src = case_when(pos %in% c("QB", "RB", "WR", "TE") & !is.na(proj) ~ "props", pos == "K" & !is.na(proj) ~ "kicker model", pos == "DST" & !is.na(proj) ~ "Vegas D/ST", TRUE ~ NA_character_))
   d <- pool |> filter(!is.na(proj), proj > 0) |> arrange(team, desc(proj))
   if (nrow(d) < 8 || n_distinct(d$team) < 2) { SEC[[length(SEC) + 1]] <- list(g = g, lab = lab, LU = NULL, pool = pool,
@@ -218,14 +221,19 @@ sec_html <- vapply(SEC, \(s) {
   cards <- vapply(seq_len(nl), \(k) { x <- L |> filter(lineup == k)
     sprintf("<div class='lu'><h3><span>#%d</span><span>%s pts · %s</span></h3><table><tbody>%s</tbody></table></div>", k, f1(sum(x$proj)), dol(sum(x$salary)),
             paste0(sprintf("<tr><td class='sl'>%s</td><td class='l'>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>", x$slot, x$name, x$pos, x$team, dol(x$salary), f1(x$proj)), collapse = "")) }, "")
-  ## exposure across the 20 (Andrew 2026-11-07: as on the Play-Action tabs, split by slot)
-  ex <- L |> group_by(name, pos, team) |> summarise(cpt = sum(slot == "CPT"), flex = sum(slot == "FLEX"), .groups = "drop") |> mutate(n = cpt + flex) |> arrange(desc(n), desc(cpt), name)
-  ex_html <- paste0("<h3 class='ex'>Exposure across the ", nl, "</h3><div class='tw'><table><thead><tr><th class='l'>Player</th><th class='l'>Pos</th><th class='l'>Team</th><th>Captain</th><th>Flex</th><th>Lineups</th></tr></thead><tbody>",
-    paste0(sprintf("<tr><td class='l'>%s</td><td class='l'>%s</td><td class='l'>%s</td><td>%s</td><td>%s</td><td>%d of %d</td></tr>", ex$name, ex$pos, ex$team,
-                   ifelse(ex$cpt > 0, as.character(ex$cpt), ""), ifelse(ex$flex > 0, as.character(ex$flex), ""), ex$n, nl), collapse = ""), "</tbody></table></div>")
-  pl <- s$LU$pool |> filter(!is.na(proj)) |> arrange(desc(proj))
-  ptab <- sprintf("<details><summary>Player pool (%d with props / model numbers)</summary><div class='tw'><table><thead><tr><th class='l'>Player</th><th>Pos</th><th>Team</th><th>Flex $</th><th>Captain $</th><th>Proj</th><th>Captain proj</th><th class='l'>Source</th></tr></thead><tbody>%s</tbody></table></div></details>",
-                  nrow(pl), paste0(sprintf("<tr><td class='l'>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td class='l'>%s</td></tr>", pl$name, pl$pos, pl$team, dol(pl$salary), dol(pl$cpt_salary), f1(pl$proj), f1(1.5 * pl$proj), pl$src), collapse = ""))
+  ## one table (Andrew 2026-12-02): every player in DK's pool with salaries, projection and exposure across the 20 (by slot)
+  ex <- L |> group_by(name, team) |> summarise(cpt = sum(slot == "CPT"), flex = sum(slot == "FLEX"), .groups = "drop")
+  pl <- s$LU$pool |> left_join(ex, by = c("name", "team")) |> mutate(cpt = coalesce(cpt, 0L), flex = coalesce(flex, 0L), n = cpt + flex,
+          why = case_when(!is.na(proj) ~ src, out | inj_out %in% TRUE ~ "out", pos == "K" ~ "not the starting K", TRUE ~ "no props")) |>
+    arrange(desc(n), desc(cpt), desc(coalesce(proj, -1)), desc(salary))
+  ex_html <- sprintf("<h3 class='ex'>Players and exposure across the %d</h3><p class='s'>All %d players DK lists for the game, %d with a projection; players without one aren't used.</p><div class='tw'><table><thead><tr><th class='l'>Player</th><th class='l'>Pos</th><th class='l'>Team</th><th>Flex $</th><th>Captain $</th><th>Proj</th><th>Captain proj</th><th>Captain</th><th>Flex</th><th>Lineups</th><th class='l'>Source</th></tr></thead><tbody>%s</tbody></table></div>",
+    nl, nrow(pl), sum(!is.na(pl$proj)),
+    paste0(sprintf("<tr%s><td class='l'>%s</td><td class='l'>%s</td><td class='l'>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td class='l'>%s</td></tr>",
+                   ifelse(is.na(pl$proj), " style='opacity:.55'", ""), pl$name, pl$pos, pl$team, dol(pl$salary), dol(pl$cpt_salary),
+                   ifelse(is.na(pl$proj), "&ndash;", f1(pl$proj)), ifelse(is.na(pl$proj), "&ndash;", f1(1.5 * pl$proj)),
+                   ifelse(pl$cpt > 0, as.character(pl$cpt), ""), ifelse(pl$flex > 0, as.character(pl$flex), ""),
+                   ifelse(pl$n > 0, sprintf("%d of %d", pl$n, nl), ""), pl$why), collapse = ""))
+  ptab <- ""
   paste0(h, fc, sprintf("<p class='s'>%s %d lineups. Not reserving? <a href='%s' download>New-lineups CSV (%d lineups)</a> for DK &rarr; Lineups &rarr; Upload Lineups.</p>", when, nl, csv, nl),
          sprintf("<div class='sdwrap'><div class='sdrow'>%s</div></div>", paste0(cards, collapse = "")), ex_html, ptab) }, "")
 note <- paste0("<p class='s'>For the DK NFL Showdown Play-Action [20 Entry Max] of each primetime game and every game with its own kickoff slot (international, holiday and Saturday games) ($200K–$400K, ~80–120K entries). ",

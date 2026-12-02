@@ -1,6 +1,7 @@
 # The whole website, refreshed in one job: D/ST -> kickers -> rest of season -> players -> DFS -> save -> publish once.
 # Written by site_publish.R (edit ET_SCHEDULE there, not here). GitHub cron is UTC only: the lines below are this week's
-# Eastern times converted with that week's offset, so the runs follow EDT / EST. GitHub starts scheduled runs hours late, so
+# Eastern times converted with that week's offset, so the runs follow EDT / EST. Since 2026-12-02 the runs are started by
+# cron-job.org at those times ("Run workflow" API) and the lines are comments; with FF_GH_SCHEDULE=1 GitHub's schedule is used and
 # each line fires early by the measured delay ([shown ...] = the intended time the site displays); games that have kicked off are locked at their last pre-kickoff lines and props, so a late run never uses in-game odds.
 # One run at a time (concurrency), so two deployments can never collide. A page that fails doesn't stop the others; the run
 # still publishes what worked and then shows red, naming the failed step.
