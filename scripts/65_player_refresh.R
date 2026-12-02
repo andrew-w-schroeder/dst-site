@@ -79,8 +79,13 @@ moves <- if (file.exists(MOVES_CSV)) as_tibble(read.csv(MOVES_CSV, stringsAsFact
 moves <- if (nrow(moves)) moves |> semi_join(B$players |> mutate(cur = team) |> select(gsis_id, from = cur), by = c("gsis_id", "from")) else moves
 if (nrow(moves)) {
   last_ro <- B$roster |> filter(gsis_id %in% moves$gsis_id) |> group_by(gsis_id) |> slice_max(week, n = 1, with_ties = FALSE) |> ungroup()
-  B$roster <- bind_rows(B$roster |> filter(!(gsis_id %in% moves$gsis_id & week == WEEK)),
-                        last_ro |> select(-team) |> inner_join(moves |> select(gsis_id, team = to), by = "gsis_id") |> mutate(season = SEASON, week = WEEK))
+  ## Andrew 2026-12-02 (Stafford missing): the moved player's row must go into his new team's LATEST roster week, not this week
+  ## (match_players reads each team's latest roster week, so a lone week-<WEEK> row hid the rest of that team), and he leaves his
+  ## old team's rows.
+  tw <- B$roster |> filter(week <= WEEK) |> group_by(team) |> summarise(tw = max(week), .groups = "drop")
+  add <- last_ro |> select(-team, -week) |> inner_join(moves |> select(gsis_id, team = to), by = "gsis_id") |>
+    left_join(tw, by = "team") |> mutate(season = SEASON, week = coalesce(tw, as.integer(WEEK))) |> select(-tw)
+  B$roster <- bind_rows(B$roster |> filter(!(gsis_id %in% moves$gsis_id & team %in% moves$from & team == moves$from[match(gsis_id, moves$gsis_id)])), add)
   B$players <- B$players |> left_join(moves |> select(gsis_id, to), by = "gsis_id") |> mutate(team = coalesce(to, team)) |> select(-to)
   message("players: team moves since the bundle (Sleeper): ", paste(sprintf("%s %s→%s", moves$player_name, moves$from, moves$to), collapse = ", "))
 }

@@ -16,6 +16,8 @@ How it works
 * **Mid-week:** save `DKSalaries.csv` from the DK lobby in `~/ML/ff/data/dfs/` (or edit a script) and run `site_publish.R`.
 * **To force a starting QB:** edit `data/lines/qb_override.csv` here on GitHub (pencil icon), e.g.
   `2026,3,WAS,Marcus Mariota,Daniels out (hamstring)` — saving it starts a refresh. Rows only apply to their week.
+* **To force a starting kicker:** edit `data/lines/k_override.csv` the same way, e.g.
+  `2026,13,KC,Justin Tucker,Butker benched` — the kicker page, ROS page and Showdown lineups follow it.
 * **Run it now:** Actions tab → Site refresh → Run workflow.
 
 Files in this repo are written by the scripts in `~/ML/ff`; edit them there, not here.

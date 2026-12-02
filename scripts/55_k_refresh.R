@@ -80,11 +80,47 @@ wx_use <- wx_all %>% select(game_id, temp_new = temp, wind_new = wind)
 source(file.path(PROJ_DIR, "scripts/starters.R"))
 te_k <- B$te; k_swapped <- NULL
 tryCatch({
-  S_k <- starter_sources(SEASON, WEEK, sort(unique(P$pred$team)), cache = file.path(WORK_DIR, "starter_sources.rds"), now = NOW,
-                         snap_dir = file.path(PROJ_DIR, "data/lines/sources"))
   started_t <- c(lines$home_team[lines$locked], lines$away_team[lines$locked])
-  sw <- kicker_swaps(S_k, P$pred %>% filter(!team %in% started_t) %>%
-                       transmute(team, kicker_id = if ("kicker_id" %in% names(P$pred)) kicker_id else NA_character_, kicker))
+  sw <- tryCatch({
+    S_k <- starter_sources(SEASON, WEEK, sort(unique(P$pred$team)), cache = file.path(WORK_DIR, "starter_sources.rds"), now = NOW,
+                           snap_dir = file.path(PROJ_DIR, "data/lines/sources"))
+    kicker_swaps(S_k, P$pred %>% filter(!team %in% started_t) %>%
+                   transmute(team, kicker_id = if ("kicker_id" %in% names(P$pred)) kicker_id else NA_character_, kicker)) },
+    error = function(e) { message("kickers: roster check failed — ", conditionMessage(e), " (override file still applies)")
+      tibble(team = character(), old_kicker = character(), old_id = character(), kicker = character(), kicker_id = character(), reason = character(), src = character()) })
+  ## projections check (Andrew 2026-12-02: "use highest projected team kicker on ESPN, etc as a backup"): a team's kicker is swapped
+  ## when at least two of ESPN, Sleeper and FantasyPros ECR name the same other kicker as that team's (top-projected) kicker, e.g.
+  ## a healthy kicker benched (KC Butker -> Tucker, wk 13) whom no depth chart or injury list shows. Depth / injury swaps above keep
+  ## priority; the override file below wins over both.
+  tryCatch({
+    src_ext <- file.path(PROJ_DIR, "scripts/ext_utils.R"); if (!exists("ext_top_k") && file.exists(src_ext)) source(src_ext)
+    tk <- if (nzchar(Sys.getenv("K_PROJ_CHECK_MOCK"))) readRDS(Sys.getenv("K_PROJ_CHECK_MOCK")) else ext_top_k(SEASON, WEEK)
+    ek <- tryCatch(ecr_now(file.path(PROJ_DIR, "data/lines/ecr_history.csv"), SEASON, WEEK,
+                           bind_rows(lines %>% transmute(team = home_team, ko), lines %>% transmute(team = away_team, ko)), "K"), error = function(e) NULL)
+    if (!is.null(ek) && nrow(ek)) tk <- bind_rows(tk, ek %>% transmute(source = "ECR", team, name, pts = NA_real_))
+    if (!is.null(tk) && nrow(tk)) {
+      cur_k <- P$pred %>% filter(!team %in% started_t, !team %in% sw$team) %>% select(team, kicker, any_of("kicker_id"))
+      pv <- tk %>% filter(team %in% cur_k$team, !is.na(name)) %>% mutate(nk = st_norm(name)) %>% left_join(cur_k %>% transmute(team, ck = st_norm(kicker)), by = "team") %>%
+        filter(nk != ck) %>% group_by(team, nk) %>% summarise(name = st_title(name[1]), n = n_distinct(source), srcs = paste(sort(unique(source)), collapse = " + "), .groups = "drop") %>%
+        filter(n >= 2) %>% group_by(team) %>% slice_max(n, n = 1, with_ties = FALSE) %>% ungroup()
+      if (nrow(pv)) { cc <- cur_k[match(pv$team, cur_k$team), ]
+        sw <- bind_rows(sw, tibble(team = pv$team, old_kicker = cc$kicker, old_id = if ("kicker_id" %in% names(cc)) cc$kicker_id else NA_character_,
+                                   kicker = pv$name, kicker_id = NA_character_, src = "projections",
+                                   reason = paste0("projections: ", pv$srcs, " list ", pv$name))) }
+    } }, error = function(e) message("kickers: projections check failed — ", conditionMessage(e)))
+  ## manual override (Andrew 2026-12-02: KC benched a healthy Butker for Justin Tucker; no depth chart showed it):
+  ## data/lines/k_override.csv (season, week, team, k_name, note), edited on GitHub like qb_override.csv; wins over the automatic check
+  KO_CSV <- file.path(PROJ_DIR, "data/lines/k_override.csv")
+  ko <- if (file.exists(KO_CSV)) utils::read.csv(KO_CSV, stringsAsFactors = FALSE, colClasses = "character") else NULL
+  if (!is.null(ko) && nrow(ko)) {
+    ko <- ko[trimws(ko$season) == as.character(SEASON) & trimws(ko$week) == as.character(WEEK) & trimws(ko$team) %in% setdiff(P$pred$team, started_t) &
+             nzchar(trimws(ko$k_name)), , drop = FALSE]
+    if (nrow(ko)) { ko$team <- trimws(ko$team); cur <- P$pred[match(ko$team, P$pred$team), ]
+      keep <- st_norm(ko$k_name) != st_norm(cur$kicker); ko <- ko[keep, , drop = FALSE]; cur <- cur[keep, , drop = FALSE]
+      if (nrow(ko)) sw <- bind_rows(sw %>% filter(!team %in% ko$team),
+        tibble(team = ko$team, old_kicker = cur$kicker, old_id = if ("kicker_id" %in% names(cur)) cur$kicker_id else NA_character_,
+               kicker = trimws(ko$k_name), kicker_id = NA_character_, src = "override",
+               reason = paste0("override file", ifelse(nzchar(trimws(ko$note %||% "")), paste0(" (", trimws(ko$note), ")"), "")))) } }
   if (nrow(sw) && is.null(B$k_pool)) {
     message("kickers: ", paste(sprintf("%s %s → %s", sw$team, sw$old_kicker, sw$kicker), collapse = ", "),
             " — this bundle has no kicker pool (rerun 50_k_model.R); projections kept")

@@ -41,7 +41,8 @@ ext_sleeper <- function(season, week) {
     if (is.null(txt)) return(NULL)
     js <- jsonlite::fromJSON(txt, simplifyVector = FALSE)
     x <- purrr::map_dfr(js, function(e) { st <- e$stats; if (is.null(st) || is.null(e$team)) return(NULL)
-      tibble::as_tibble(c(list(pos = pos, team = .chr(e$team)), stats::setNames(lapply(st_names, function(s) .num(st[[s]])), st_names))) })
+      nm <- if (!is.null(e$player)) trimws(paste(.chr(e$player$first_name), .chr(e$player$last_name))) else NA_character_
+      tibble::as_tibble(c(list(pos = pos, team = .chr(e$team), name = nm), stats::setNames(lapply(st_names, function(s) .num(st[[s]])), st_names))) })
     if (!nrow(x)) return(NULL)
     x <- x[dplyr::coalesce(x$gp, 1) > 0, ]
     if (pos == "K") {
@@ -50,7 +51,7 @@ ext_sleeper <- function(season, week) {
     } else { r <- ESPN_DST_RULE
       x$pts <- r$sack * .z0(x$sack) + r$int * .z0(x$int) + r$fr * .z0(x$fum_rec) + r$safety * .z0(x$safe) + r$blk * .z0(x$blk_kick) +
         r$td * (.z0(x$def_td) + .z0(x$def_st_td) + .z0(x$st_td) + .z0(x$pr_td) + .z0(x$kr_td)) + .tier(x$pts_allow, r$pa_b, r$pa_p) + .tier(x$yds_allow, r$ya_b, r$ya_p) }
-    tibble::tibble(source = "Sleeper", pos = pos, team = ext_norm_team(x$team), pts = x$pts)
+    tibble::tibble(source = "Sleeper", pos = pos, team = ext_norm_team(x$team), pts = x$pts, name = x$name)
   })
 }
 ESPN_TEAM_ID <- c(`1` = "ATL", `2` = "BUF", `3` = "CHI", `4` = "CIN", `5` = "CLE", `6` = "DAL", `7` = "DEN", `8` = "DET", `9` = "GB", `10` = "TEN",
@@ -79,7 +80,7 @@ ext_espn <- function(season, week) {
         g <- function(k) .num(s$stats[[k]])
         pts <- if (pos == "K" && !all(is.na(c(g("80"), g("77"), g("74"))))) 3 * .z0(g("80")) + 4 * .z0(g("77")) + 5 * (.z0(g("74")) - .z0(g("201"))) +
           6 * .z0(g("201")) - .z0(g("85")) + .z0(g("86")) else .num(s$appliedTotal)
-        return(tibble::tibble(source = "ESPN", pos = pos, team = tm, pts = pts))
+        return(tibble::tibble(source = "ESPN", pos = pos, team = tm, pts = pts, name = .chr(p$fullName)))
       }
       NULL
     })
@@ -87,6 +88,14 @@ ext_espn <- function(season, week) {
     message(sprintf("  ESPN week %d (request %d): %d players returned but no week-%d projections in them", week, variant, length(js$players), week))
   }
   NULL
+}
+# Each source's top-projected kicker per team, with his name (Andrew 2026-12-02: ESPN had Butker at 0 and projected Justin Tucker
+# for KC while every depth chart still listed Butker). Used by 55_k_refresh.R as a backup check of who kicks.
+ext_top_k <- function(season, week) {
+  x <- dplyr::bind_rows(tryCatch(ext_sleeper(season, week), error = function(e) NULL), tryCatch(ext_espn(season, week), error = function(e) NULL))
+  if (!NROW(x)) return(NULL)
+  x <- x[x$pos == "K" & !is.na(x$team) & !is.na(x$pts) & x$pts > 0 & !is.na(x$name), ]
+  dplyr::ungroup(dplyr::slice_max(dplyr::group_by(x, source, team), pts, n = 1, with_ties = FALSE))[c("source", "team", "name", "pts")]
 }
 # both sources → rank + ESPN-standard projected points per source × position (a team's top-projected kicker = that source's kicker; 1 = best)
 ext_ranks <- function(season, week, sources = c("Sleeper", "ESPN")) {

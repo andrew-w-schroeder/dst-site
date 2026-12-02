@@ -20,7 +20,7 @@ on:
     - cron: "23 19 * * 1"     # Mon 7:00 pm EST: before Monday Night Football [shown 0 0 * * 2]
   push:                      # site_publish.R from RStudio, or a file edited on GitHub
     branches: [main]
-    paths: ["output/**", "scripts/**", "data/lines/qb_override.csv", "data/dfs/DKSalaries*.csv", "data/players/props_ci_*.csv", ".github/workflows/site_refresh.yml"]
+    paths: ["output/**", "scripts/**", "data/lines/qb_override.csv", "data/lines/k_override.csv", "data/dfs/DKSalaries*.csv", "data/players/props_ci_*.csv", ".github/workflows/site_refresh.yml"]
   workflow_dispatch:         # "Run workflow" button on the Actions tab
 
 permissions:
