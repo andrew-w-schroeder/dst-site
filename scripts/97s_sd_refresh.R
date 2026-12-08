@@ -120,16 +120,17 @@ sd_best_n <- function(d, n_l = SDS$rules$n, md = SDS$rules$md, floor_sal = 50000
 CPT_THR <- SDS$rules$cpt_thr %||% 8.5                                      # Captain spread threshold (DK points), from 91s_sd_live_spec.R
 MIX <- SDS$mix; MIX_F <- file.path(PROJ_DIR, "scripts/sd_mix_utils.R")
 if (!is.null(MIX) && file.exists(MIX_F)) source(MIX_F, local = TRUE) else MIX <- NULL   # Winners' mix (Andrew 2026-11-12)
-mix_build <- function(d) {
-  prof <- if (is.null(MIX$prof)) NULL else switch(MIX$prof, full = mix_profiles(MIX$table, SDS$rules$n), cpt = mix_profiles(MIX$table, SDS$rules$n, cpt_only = TRUE), NULL)
-  sd_mix_build(d, n_l = SDS$rules$n, md = SDS$rules$md, floor_sal = 50000 - SDS$rules$max_left, oc = if (isTRUE(MIX$ceil) && !is.null(MIX$SF)) sd_ceiling(d, MIX$SF, MIX$ceil_p %||% 0.85) else NULL,
-               cs_thr = if (isTRUE(MIX$cs)) CPT_THR else NA, cpt_caps = MIX$caps, prof = prof, cpt_rel = MIX$rel %||% NA) }
+mix_build <- function(d, n_l = SDS$rules$n) {   # n_l = 150 (Winners' mix all 150, Andrew 2026-12-07): captain caps scaled from 20 to n_l
+  prof <- if (is.null(MIX$prof)) NULL else switch(MIX$prof, full = mix_profiles(MIX$table, n_l), cpt = mix_profiles(MIX$table, n_l, cpt_only = TRUE), NULL)
+  caps <- if (length(MIX$caps)) lapply(MIX$caps, \(v) if (v == 0) 0 else ceiling(v * n_l / SDS$rules$n)) else MIX$caps
+  sd_mix_build(d, n_l = n_l, md = SDS$rules$md, floor_sal = 50000 - SDS$rules$max_left, oc = if (isTRUE(MIX$ceil) && !is.null(MIX$SF)) sd_ceiling(d, MIX$SF, MIX$ceil_p %||% 0.85) else NULL,
+               cs_thr = if (isTRUE(MIX$cs)) CPT_THR else NA, cpt_caps = caps, prof = prof, cpt_rel = MIX$rel %||% NA) }
 ## Winners' mix all (Andrew 2026-12-07, live for MNF, NOT back-tested): the Winners' mix 20, then every player with a projection who
 ## is in none of them gets a lineup: the best projection that includes him (no K captain, >= md of 6 different from every lineup),
 ## highest-projected first; a forced lineup covers any other unused players it happens to include. The Winners' mix lineups dropped
 ## to make room are the last-built ones whose players all still appear elsewhere.
-mixall_build <- function(d, base) {
-  n <- nrow(d); tA <- d$team == d$team[1]; md <- SDS$rules$md; n_l <- SDS$rules$n
+mixall_build <- function(d, base, n_l = SDS$rules$n) {
+  n <- nrow(d); tA <- d$team == d$team[1]; md <- SDS$rules$md
   covered <- function(bl) unique(unlist(lapply(bl, \(b) c(b$cpt, b$flex))))
   unc <- setdiff(seq_len(n), covered(base)); unc <- unc[order(-d$proj[unc])]
   if (!length(unc)) return(structure(base, forced = character()))
@@ -214,8 +215,11 @@ for (i in seq_len(nrow(gm))) {
   Lm <- if (!is.null(bm)) lu_tbl(bm, d) else NULL
   bma <- if (!is.null(bm)) tryCatch(mixall_build(d, bm), error = function(e) { message("showdown: Winners' mix all — ", conditionMessage(e)); NULL }) else NULL
   Lma <- if (!is.null(bma)) lu_tbl(bma, d) else NULL
+  N150 <- as.integer(Sys.getenv("SD_N_BIG", "150"))
+  bma150 <- if (!is.null(MIX)) tryCatch(mixall_build(d, mix_build(d, N150), N150), error = function(e) { message("showdown: Winners' mix all 150 — ", conditionMessage(e)); NULL }) else NULL
+  Lma150 <- if (!is.null(bma150)) lu_tbl(bma150, d) else NULL
   LU <- list(game_id = g$game_id, label = lab, ko = g$ko, built = NOW, lineups = L, lineups_cpt = Lc, cpt_thr = CPT_THR, cpt_forced = d$name[sk_i],
-             lineups_mix = Lm, mix_variant = MIX$variant, lineups_mixall = Lma, mixall_forced = attr(bma, "forced"), pool = pool, frozen = FALSE)
+             lineups_mix = Lm, mix_variant = MIX$variant, lineups_mixall = Lma, mixall_forced = attr(bma, "forced"), lineups_mixall150 = Lma150, mixall150_forced = attr(bma150, "forced"), pool = pool, frozen = FALSE)
   saveRDS(LU, lu_f); n_built <- n_built + 1L
   write.csv(pool |> transmute(game_id = g$game_id, refreshed = isoz(NOW), name, pos, team, salary, cpt_salary, proj = round(proj, 3), src, injury_status, dk_id = export_id, cpt_id),
             file.path(SD_LIVE, sprintf("sd_proj_%s.csv", g$game_id)), row.names = FALSE)
@@ -229,6 +233,8 @@ MODELS <- list(top = list(dir = "showdown", nav = "showdown", name = "Highest pr
                cpt = list(dir = "showdown-cpt", nav = "showdown_cpt", name = "Captain spread", lu = "lineups_cpt", csv = "DK_showdown_cpt_%s.csv", bt = "cpt"))
 if (!is.null(MIX)) MODELS$mix <- list(dir = "showdown-mix", nav = "showdown_mix", name = "Winners' mix", lu = "lineups_mix", csv = "DK_showdown_mix_%s.csv", bt = "mix")
 if (!is.null(MIX)) MODELS$mixall <- list(dir = "showdown-mixall", nav = "showdown_mixall", name = "Winners' mix all", lu = "lineups_mixall", csv = "DK_showdown_mixall_%s.csv", bt = "mixall")
+if (!is.null(MIX)) MODELS$mixall150 <- list(dir = "showdown-mixall150", nav = "showdown_mixall150", name = "Winners' mix all 150", lu = "lineups_mixall150",
+                                            csv = "DK_showdown_mixall150_%s.csv", bt = "mixall150", cards = FALSE)   # no cards: table + CSV + entries form
 bts_txt <- function(b) if (is.null(b)) "" else sprintf("%d flagship showdowns 2023–26, each season left out: %.2f cashes per 20, %.1f%% of games with no cash, %.1f%% with 2 or fewer, %d games with a top-0.1%% lineup, ROI %+.0f%% (%+.0f%% without the best game)",
   b$games, b$cash, 100 * b$zero, 100 * b$le2, as.integer(round(b$top01)), 100 * b$roi, 100 * b$roi_wo)
 for (MD in names(MODELS)) { M <- MODELS[[MD]]
@@ -242,17 +248,18 @@ sec_html <- vapply(SEC, \(s) {
   csv <- sprintf(M$csv, s$g$game_id)
   fc <- if (MD == "cpt") sprintf("<p class='s'><b>Captains required</b> (QB / RB / WR / TE projected %s+ DK points): %s.</p>", format(s$LU$cpt_thr %||% CPT_THR),
                                  if (length(s$LU$cpt_forced)) paste(s$LU$cpt_forced, collapse = ", ") else "none") else
-        if (MD %in% c("mix", "mixall")) { cc <- table(factor(L$pos[L$slot == "CPT"], c("WR", "RB", "QB", "TE", "DST", "K"))); cc <- cc[cc > 0]
+        if (MD %in% c("mix", "mixall", "mixall150")) { cc <- table(factor(L$pos[L$slot == "CPT"], c("WR", "RB", "QB", "TE", "DST", "K"))); cc <- cc[cc > 0]
           paste0(sprintf("<p class='s'><b>Captain positions</b> (winners' mix): %s. Lineups with 2 QBs %d, a kicker %d, a D/ST %d, a TE %d of %d.</p>",
                   paste(names(cc), cc, collapse = " · "), sum(tapply(L$pos == "QB", L$lineup, sum) == 2), sum(tapply(L$pos == "K", L$lineup, any)),
                   sum(tapply(L$pos == "DST", L$lineup, any)), sum(tapply(L$pos == "TE", L$lineup, any)), nl),
-                 if (MD == "mixall") sprintf("<p class='s'><b>Every projected player in at least one lineup:</b> %d lineups added for %s.</p>", length(s$LU$mixall_forced),
-                                             if (length(s$LU$mixall_forced)) paste(s$LU$mixall_forced, collapse = ", ") else "nobody (the Winners' mix already used everyone)") else "") } else ""
+                 if (MD %in% c("mixall", "mixall150")) { fz <- s$LU[[paste0(MD, "_forced")]]
+                   sprintf("<p class='s'><b>Every projected player in at least one lineup:</b> %d lineups added for %s.</p>", length(fz),
+                           if (length(fz)) paste(fz, collapse = ", ") else "nobody (the Winners' mix already used everyone)") } else "") } else ""
   up <- L |> group_by(lineup) |> summarise(ids = paste(c(dk_id[slot == "CPT"], dk_id[slot == "FLEX"]), collapse = ","), .groups = "drop")
   writeLines(c("CPT,FLEX,FLEX,FLEX,FLEX,FLEX", up$ids), file.path(odir, csv))
   when <- if (isTRUE(s$LU$frozen)) sprintf("<b>Frozen at kickoff</b> (built %s ET).", pp_et(s$LU$built, "%a %I:%M %p")) else
     sprintf("Built %s ET; rebuilt at every refresh until kickoff, then frozen.", pp_et(s$LU$built, "%a %I:%M %p"))
-  cards <- vapply(seq_len(nl), \(k) { x <- L |> filter(lineup == k)
+  cards <- if (isFALSE(M$cards)) character() else vapply(seq_len(nl), \(k) { x <- L |> filter(lineup == k)
     sprintf("<div class='lu'><h3><span>#%d</span><span>%s pts · %s</span></h3><table><tbody>%s</tbody></table></div>", k, f1(sum(x$proj)), dol(sum(x$salary)),
             paste0(sprintf("<tr><td class='sl'>%s</td><td class='l'>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>", x$slot, x$name, x$pos, x$team, dol(x$salary), f1(x$proj)), collapse = "")) }, "")
   ## one table (Andrew 2026-12-02): every player in DK's pool with salaries, projection and exposure across the 20 (by slot)
@@ -269,7 +276,7 @@ sec_html <- vapply(SEC, \(s) {
                    ifelse(pl$n > 0, sprintf("%d of %d", pl$n, nl), ""), pl$why), collapse = ""))
   ptab <- ""
   paste0(h, fc, sprintf("<p class='s'>%s %d lineups. Not reserving? <a href='%s' download>New-lineups CSV (%d lineups)</a> for DK &rarr; Lineups &rarr; Upload Lineups.</p>", when, nl, csv, nl),
-         sprintf("<div class='sdwrap'><div class='sdrow'>%s</div></div>", paste0(cards, collapse = "")), ex_html, ptab) }, "")
+         if (length(cards)) sprintf("<div class='sdwrap'><div class='sdrow'>%s</div></div>", paste0(cards, collapse = "")) else "", ex_html, ptab) }, "")
 note <- paste0("<p class='s'>For the DK NFL Showdown Play-Action [20 Entry Max] of each primetime game and every game with its own kickoff slot (international, holiday and Saturday games) ($200K–$400K, ~80–120K entries). ",
   "Captain scores 1.5× (salary 1.5×). Projections in DK points: props for skill players (the Players page), the kicker model + salary + DK average for kickers, Vegas-only D/ST. ",
   sprintf("<b>Build:</b> %sthe 20 best projections with no player lacking props / a model, %s, at least 2 of 6 slots different (a captain swap counts).",
@@ -284,6 +291,7 @@ note <- paste0("<p class='s'>For the DK NFL Showdown Play-Action [20 Entry Max] 
                                   "Otherwise ") else "",
           if ((SDS$rules$max_left %||% 1000) >= 50000) "any amount of salary left unused" else sprintf("$%s or less left", format(SDS$rules$max_left, big.mark = ","))),
   if (MD == "cpt") " <b>Why:</b> the Highest projected build puts its 20 lineups on one game script; when its core busts, all 20 bust together (TB @ CHI, 2026 week 9: 0 of 20, the game's MVP in none). This build makes sure each good skill player captains at least once." else
+  if (MD == "mixall150") " <b>Winners' mix all 150</b> (Andrew 2026-12-07): the same build for 150 lineups (the Winners' mix with its captain caps scaled from 20 to 150, then every projected player in at least one lineup); no lineup cards, use the CSV or the entries form. <b>Not back-tested yet.</b>" else "",
   if (MD == "mixall") " <b>Winners' mix all</b> (Andrew 2026-12-07): the Winners' mix, then every player with a projection who is in none of its lineups gets one lineup (the best projection that includes him, highest-projected first), replacing the last-built Winners' mix lineups. <b>Not back-tested yet.</b>" else "",
   if (MD == "mix") " <b>Why:</b> lineups that won $100+ in 2023–26 captain a WR or RB about 60–70% of the time, a QB about 20% and a kicker about 2%; the Highest projected build captains QBs about half the time, because QBs project highest." else "",
   if (!is.null(BTS[[M$bt]])) paste0(" <b>Back-test</b> (", bts_txt(BTS[[M$bt]]), if (MD != "top" && !is.null(BTS$cur)) sprintf("; Highest projected: %s", sub("^.*?: ", "", bts_txt(BTS$cur), perl = TRUE)) else "",
