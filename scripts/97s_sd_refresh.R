@@ -124,6 +124,34 @@ mix_build <- function(d) {
   prof <- if (is.null(MIX$prof)) NULL else switch(MIX$prof, full = mix_profiles(MIX$table, SDS$rules$n), cpt = mix_profiles(MIX$table, SDS$rules$n, cpt_only = TRUE), NULL)
   sd_mix_build(d, n_l = SDS$rules$n, md = SDS$rules$md, floor_sal = 50000 - SDS$rules$max_left, oc = if (isTRUE(MIX$ceil) && !is.null(MIX$SF)) sd_ceiling(d, MIX$SF, MIX$ceil_p %||% 0.85) else NULL,
                cs_thr = if (isTRUE(MIX$cs)) CPT_THR else NA, cpt_caps = MIX$caps, prof = prof, cpt_rel = MIX$rel %||% NA) }
+## Winners' mix all (Andrew 2026-12-07, live for MNF, NOT back-tested): the Winners' mix 20, then every player with a projection who
+## is in none of them gets a lineup: the best projection that includes him (no K captain, >= md of 6 different from every lineup),
+## highest-projected first; a forced lineup covers any other unused players it happens to include. The Winners' mix lineups dropped
+## to make room are the last-built ones whose players all still appear elsewhere.
+mixall_build <- function(d, base) {
+  n <- nrow(d); tA <- d$team == d$team[1]; md <- SDS$rules$md; n_l <- SDS$rules$n
+  covered <- function(bl) unique(unlist(lapply(bl, \(b) c(b$cpt, b$flex))))
+  unc <- setdiff(seq_len(n), covered(base)); unc <- unc[order(-d$proj[unc])]
+  if (!length(unc)) return(structure(base, forced = character()))
+  A <- rbind(c(rep(1, n), rep(0, n)), c(rep(0, n), rep(1, n)), cbind(diag(n), diag(n)), c(d$salary, d$cpt_salary), c(tA, tA) * 1, c(!tA, !tA) * 1)
+  dir <- c("=", "=", rep("<=", n), "<=", ">=", ">="); rhs <- c(5, 1, rep(1, n), 50000, 1, 1); obj <- c(d$proj, 1.5 * d$proj)
+  for (ps in names(MIX$caps)[unlist(MIX$caps) == 0]) { A <- rbind(A, c(rep(0, n), (d$pos == ps) * 1)); dir <- c(dir, "="); rhs <- c(rhs, 0) }
+  cutl <- function(b) { r <- rep(0, 2 * n); r[c(b$flex, n + b$cpt)] <- 1; r }
+  for (b in base) { A <- rbind(A, cutl(b)); dir <- c(dir, "<="); rhs <- c(rhs, 6 - md) }
+  forced <- list(); fn <- character()
+  while (length(unc) && length(forced) < n_l) {
+    j <- unc[1]; r <- rep(0, 2 * n); r[c(j, n + j)] <- 1
+    sv <- lpSolve::lp("max", obj, rbind(A, r), c(dir, "="), c(rhs, 1), all.bin = TRUE, scale = 0)
+    if (sv$status != 0) { unc <- unc[-1]; next }
+    sel <- which(round(sv$solution) == 1); b <- list(cpt = sel[sel > n] - n, flex = sel[sel <= n])
+    forced[[length(forced) + 1]] <- b; fn <- c(fn, d$name[j])
+    A <- rbind(A, cutl(b)); dir <- c(dir, "<="); rhs <- c(rhs, 6 - md); unc <- setdiff(unc, c(b$cpt, b$flex)) }
+  keep <- base
+  while (length(keep) + length(forced) > n_l) {
+    all_p <- covered(c(keep, forced)); drop <- NA
+    for (k in rev(seq_along(keep))) { if (all(all_p %in% covered(c(keep[-k], forced)))) { drop <- k; break } }
+    keep <- keep[-(if (is.na(drop)) length(keep) else drop)] }
+  structure(c(keep, forced), forced = fn) }
 lu_tbl <- function(bl, d) { L <- bind_rows(lapply(seq_along(bl), \(k) { b <- bl[[k]]; bind_rows(
     tibble(lineup = k, slot = "CPT", name = d$name[b$cpt], pos = d$pos[b$cpt], team = d$team[b$cpt], salary = d$cpt_salary[b$cpt], proj = 1.5 * d$proj[b$cpt], dk_id = d$cpt_id[b$cpt]),
     tibble(lineup = k, slot = "FLEX", name = d$name[b$flex], pos = d$pos[b$flex], team = d$team[b$flex], salary = d$salary[b$flex], proj = d$proj[b$flex], dk_id = d$export_id[b$flex])) }))
@@ -182,9 +210,12 @@ for (i in seq_len(nrow(gm))) {
   L <- lu_tbl(sd_best_n(d), d)
   sk_i <- which(d$pos %in% c("QB", "RB", "WR", "TE") & d$proj >= CPT_THR); sk_i <- sk_i[order(-d$proj[sk_i])]
   Lc <- lu_tbl(sd_best_n(d, force_cpt = sk_i), d)
-  Lm <- if (!is.null(MIX)) tryCatch(lu_tbl(mix_build(d), d), error = function(e) { message("showdown: Winners' mix — ", conditionMessage(e)); NULL }) else NULL
+  bm <- if (!is.null(MIX)) tryCatch(mix_build(d), error = function(e) { message("showdown: Winners' mix — ", conditionMessage(e)); NULL }) else NULL
+  Lm <- if (!is.null(bm)) lu_tbl(bm, d) else NULL
+  bma <- if (!is.null(bm)) tryCatch(mixall_build(d, bm), error = function(e) { message("showdown: Winners' mix all — ", conditionMessage(e)); NULL }) else NULL
+  Lma <- if (!is.null(bma)) lu_tbl(bma, d) else NULL
   LU <- list(game_id = g$game_id, label = lab, ko = g$ko, built = NOW, lineups = L, lineups_cpt = Lc, cpt_thr = CPT_THR, cpt_forced = d$name[sk_i],
-             lineups_mix = Lm, mix_variant = MIX$variant, pool = pool, frozen = FALSE)
+             lineups_mix = Lm, mix_variant = MIX$variant, lineups_mixall = Lma, mixall_forced = attr(bma, "forced"), pool = pool, frozen = FALSE)
   saveRDS(LU, lu_f); n_built <- n_built + 1L
   write.csv(pool |> transmute(game_id = g$game_id, refreshed = isoz(NOW), name, pos, team, salary, cpt_salary, proj = round(proj, 3), src, injury_status, dk_id = export_id, cpt_id),
             file.path(SD_LIVE, sprintf("sd_proj_%s.csv", g$game_id)), row.names = FALSE)
@@ -192,11 +223,12 @@ for (i in seq_len(nrow(gm))) {
 }
 
 ## ---- 4. pages + upload CSVs: one page per model (Andrew 2026-11-09) ----
-f1 <- function(x) ifelse(is.na(x), "", sprintf("%.1f", x)); dol <- function(x) paste0("$", format(round(x), big.mark = ","))
+f1 <- function(x) ifelse(is.na(x), "", sprintf("%.1f", x)); dol <- function(x) paste0("$", trimws(format(round(x), big.mark = ",")))
 BT <- SDS$backtest; BTS <- SDS$backtest_spread                               # BTS: 91s_sd_spread.R, same scoring for both models
 MODELS <- list(top = list(dir = "showdown", nav = "showdown", name = "Highest projected", lu = "lineups", csv = "DK_showdown_%s.csv", bt = "cur"),
                cpt = list(dir = "showdown-cpt", nav = "showdown_cpt", name = "Captain spread", lu = "lineups_cpt", csv = "DK_showdown_cpt_%s.csv", bt = "cpt"))
 if (!is.null(MIX)) MODELS$mix <- list(dir = "showdown-mix", nav = "showdown_mix", name = "Winners' mix", lu = "lineups_mix", csv = "DK_showdown_mix_%s.csv", bt = "mix")
+if (!is.null(MIX)) MODELS$mixall <- list(dir = "showdown-mixall", nav = "showdown_mixall", name = "Winners' mix all", lu = "lineups_mixall", csv = "DK_showdown_mixall_%s.csv", bt = "mixall")
 bts_txt <- function(b) if (is.null(b)) "" else sprintf("%d flagship showdowns 2023–26, each season left out: %.2f cashes per 20, %.1f%% of games with no cash, %.1f%% with 2 or fewer, %d games with a top-0.1%% lineup, ROI %+.0f%% (%+.0f%% without the best game)",
   b$games, b$cash, 100 * b$zero, 100 * b$le2, as.integer(round(b$top01)), 100 * b$roi, 100 * b$roi_wo)
 for (MD in names(MODELS)) { M <- MODELS[[MD]]
@@ -210,10 +242,12 @@ sec_html <- vapply(SEC, \(s) {
   csv <- sprintf(M$csv, s$g$game_id)
   fc <- if (MD == "cpt") sprintf("<p class='s'><b>Captains required</b> (QB / RB / WR / TE projected %s+ DK points): %s.</p>", format(s$LU$cpt_thr %||% CPT_THR),
                                  if (length(s$LU$cpt_forced)) paste(s$LU$cpt_forced, collapse = ", ") else "none") else
-        if (MD == "mix") { cc <- table(factor(L$pos[L$slot == "CPT"], c("WR", "RB", "QB", "TE", "DST", "K"))); cc <- cc[cc > 0]
-          sprintf("<p class='s'><b>Captain positions</b> (winners' mix): %s. Lineups with 2 QBs %d, a kicker %d, a D/ST %d, a TE %d of %d.</p>",
+        if (MD %in% c("mix", "mixall")) { cc <- table(factor(L$pos[L$slot == "CPT"], c("WR", "RB", "QB", "TE", "DST", "K"))); cc <- cc[cc > 0]
+          paste0(sprintf("<p class='s'><b>Captain positions</b> (winners' mix): %s. Lineups with 2 QBs %d, a kicker %d, a D/ST %d, a TE %d of %d.</p>",
                   paste(names(cc), cc, collapse = " · "), sum(tapply(L$pos == "QB", L$lineup, sum) == 2), sum(tapply(L$pos == "K", L$lineup, any)),
-                  sum(tapply(L$pos == "DST", L$lineup, any)), sum(tapply(L$pos == "TE", L$lineup, any)), nl) } else ""
+                  sum(tapply(L$pos == "DST", L$lineup, any)), sum(tapply(L$pos == "TE", L$lineup, any)), nl),
+                 if (MD == "mixall") sprintf("<p class='s'><b>Every projected player in at least one lineup:</b> %d lineups added for %s.</p>", length(s$LU$mixall_forced),
+                                             if (length(s$LU$mixall_forced)) paste(s$LU$mixall_forced, collapse = ", ") else "nobody (the Winners' mix already used everyone)") else "") } else ""
   up <- L |> group_by(lineup) |> summarise(ids = paste(c(dk_id[slot == "CPT"], dk_id[slot == "FLEX"]), collapse = ","), .groups = "drop")
   writeLines(c("CPT,FLEX,FLEX,FLEX,FLEX,FLEX", up$ids), file.path(odir, csv))
   when <- if (isTRUE(s$LU$frozen)) sprintf("<b>Frozen at kickoff</b> (built %s ET).", pp_et(s$LU$built, "%a %I:%M %p")) else
@@ -225,9 +259,9 @@ sec_html <- vapply(SEC, \(s) {
   ex <- L |> group_by(name, team) |> summarise(cpt = sum(slot == "CPT"), flex = sum(slot == "FLEX"), .groups = "drop")
   pl <- s$LU$pool |> left_join(ex, by = c("name", "team")) |> mutate(cpt = coalesce(cpt, 0L), flex = coalesce(flex, 0L), n = cpt + flex,
           why = case_when(!is.na(proj) ~ src, out | inj_out %in% TRUE ~ "out", pos == "K" ~ "not the starting K", TRUE ~ "no props")) |>
-    arrange(desc(n), desc(cpt), desc(coalesce(proj, -1)), desc(salary))
-  ex_html <- sprintf("<h3 class='ex'>Players and exposure across the %d</h3><p class='s'>All %d players DK lists for the game, %d with a projection; players without one aren't used.</p><div class='tw'><table><thead><tr><th class='l'>Player</th><th class='l'>Pos</th><th class='l'>Team</th><th>Flex $</th><th>Captain $</th><th>Proj</th><th>Captain proj</th><th>Captain</th><th>Flex</th><th>Lineups</th><th class='l'>Source</th></tr></thead><tbody>%s</tbody></table></div>",
-    nl, nrow(pl), sum(!is.na(pl$proj)),
+    filter(!is.na(proj)) |> arrange(desc(proj), desc(salary))                      # Andrew 2026-12-07: projected players only, by projection
+  ex_html <- sprintf("<h3 class='ex'>Players and exposure across the %d</h3><p class='s'>The %d players with a projection, of %d DK lists for the game (players without one aren't used).</p><div class='tw'><table><thead><tr><th class='l'>Player</th><th class='l'>Pos</th><th class='l'>Team</th><th>Flex $</th><th>Captain $</th><th>Proj</th><th>Captain proj</th><th>Captain</th><th>Flex</th><th>Lineups</th><th class='l'>Source</th></tr></thead><tbody>%s</tbody></table></div>",
+    nl, nrow(pl), nrow(s$LU$pool),
     paste0(sprintf("<tr%s><td class='l'>%s</td><td class='l'>%s</td><td class='l'>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td class='l'>%s</td></tr>",
                    ifelse(is.na(pl$proj), " style='opacity:.55'", ""), pl$name, pl$pos, pl$team, dol(pl$salary), dol(pl$cpt_salary),
                    ifelse(is.na(pl$proj), "&ndash;", f1(pl$proj)), ifelse(is.na(pl$proj), "&ndash;", f1(1.5 * pl$proj)),
@@ -240,16 +274,17 @@ note <- paste0("<p class='s'>For the DK NFL Showdown Play-Action [20 Entry Max] 
   "Captain scores 1.5× (salary 1.5×). Projections in DK points: props for skill players (the Players page), the kicker model + salary + DK average for kickers, Vegas-only D/ST. ",
   sprintf("<b>Build:</b> %sthe 20 best projections with no player lacking props / a model, %s, at least 2 of 6 slots different (a captain swap counts).",
           if (MD == "cpt") sprintf("every QB / RB / WR / TE projected %s+ DK points captains at least one lineup (his best lineup); the rest are ", format(CPT_THR)) else
-          if (MD == "mix" && !is.null(MIX$prof)) paste0("the 20 lineups follow the make-up of every lineup that won $100+ in the Showdown Play-Actions and Millionaires of 2023–26 (",
+          if (MD %in% c("mix", "mixall") && !is.null(MIX$prof)) paste0("the 20 lineups follow the make-up of every lineup that won $100+ in the Showdown Play-Actions and Millionaires of 2023–26 (",
                                   "captain position, 2 QBs or 1, kicker / D/ST / TE in or out, how many of the 6 come from the captain's team): each lineup is ",
                                   if (isTRUE(MIX$ceil)) "the best lineup for its profile, with the captain chosen by his 85th-percentile outcome; " else "the best projection that fits its profile; ",
                                   if (isTRUE(MIX$cs)) sprintf("inside each captain position, every QB / RB / WR / TE projected %s+ captains before anyone captains twice. Otherwise ", format(CPT_THR)) else "otherwise ") else
-          if (MD == "mix") paste0(if (isTRUE(MIX$cs)) sprintf("every QB / RB / WR / TE projected %s+ DK points captains at least one lineup; ", format(CPT_THR)) else "",
+          if (MD %in% c("mix", "mixall")) paste0(if (isTRUE(MIX$cs)) sprintf("every QB / RB / WR / TE projected %s+ DK points captains at least one lineup; ", format(CPT_THR)) else "",
                                   if (length(MIX$caps)) paste0(paste(sprintf(ifelse(MIX$caps == 0, "no %s captain", "at most %2$d %1$s captains"), names(MIX$caps), MIX$caps), collapse = ", "),
                                                                ", which brings the captain mix close to that of lineups that won $100+ (QB ~20%, RB ~30%, WR ~35%). ") else "",
                                   "Otherwise ") else "",
           if ((SDS$rules$max_left %||% 1000) >= 50000) "any amount of salary left unused" else sprintf("$%s or less left", format(SDS$rules$max_left, big.mark = ","))),
   if (MD == "cpt") " <b>Why:</b> the Highest projected build puts its 20 lineups on one game script; when its core busts, all 20 bust together (TB @ CHI, 2026 week 9: 0 of 20, the game's MVP in none). This build makes sure each good skill player captains at least once." else
+  if (MD == "mixall") " <b>Winners' mix all</b> (Andrew 2026-12-07): the Winners' mix, then every player with a projection who is in none of its lineups gets one lineup (the best projection that includes him, highest-projected first), replacing the last-built Winners' mix lineups. <b>Not back-tested yet.</b>" else "",
   if (MD == "mix") " <b>Why:</b> lineups that won $100+ in 2023–26 captain a WR or RB about 60–70% of the time, a QB about 20% and a kicker about 2%; the Highest projected build captains QBs about half the time, because QBs project highest." else "",
   if (!is.null(BTS[[M$bt]])) paste0(" <b>Back-test</b> (", bts_txt(BTS[[M$bt]]), if (MD != "top" && !is.null(BTS$cur)) sprintf("; Highest projected: %s", sub("^.*?: ", "", bts_txt(BTS$cur), perl = TRUE)) else "",
     "). Levels are optimistic; the comparison is the point.") else

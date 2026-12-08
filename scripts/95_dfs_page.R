@@ -241,9 +241,9 @@ const v=r=>{const s=r.children[i].innerText.replace(/[$,%+*\\u{1F512}]/gu,"").tr
 ## ---- Sub-navigation of the DFS section and the two lineup pages (Andrew 2026-10-04) ----
 dfs_subnav <- function(active, b) {
   it <- c(players = "Players", cash = "Cash (double-ups)", floor = "High floor (tournaments)", gpp = "High ceiling (top 1%)", max = "Max ceiling (top 0.01%)",
-          milly = "Millionaire (150)", showdown = "Showdown · Highest projected", showdown_cpt = "Showdown · Captain spread", showdown_mix = "Showdown · Winners' mix", track = "Track record")   # showdown_cpt: Andrew 2026-11-09                    # milly: Andrew 2026-11-08                                   # showdown: 97s_sd_refresh.R (Andrew 2026-11-05)
+          milly = "Millionaire (150)", showdown = "Showdown · Highest projected", showdown_cpt = "Showdown · Captain spread", showdown_mix = "Showdown · Winners' mix", showdown_mixall = "Showdown · Winners' mix all", track = "Track record")   # showdown_cpt: Andrew 2026-11-09                    # milly: Andrew 2026-11-08                                   # showdown: 97s_sd_refresh.R (Andrew 2026-11-05)
   hr <- c(players = paste0(b, "dfs/"), cash = paste0(b, "dfs/cash/"), floor = paste0(b, "dfs/floor/"), gpp = paste0(b, "dfs/gpp/"), max = paste0(b, "dfs/max/"),
-          milly = paste0(b, "dfs/milly/"), showdown = paste0(b, "dfs/showdown/"), showdown_cpt = paste0(b, "dfs/showdown-cpt/"), showdown_mix = paste0(b, "dfs/showdown-mix/"), track = paste0(b, "dfs/track/"))
+          milly = paste0(b, "dfs/milly/"), showdown = paste0(b, "dfs/showdown/"), showdown_cpt = paste0(b, "dfs/showdown-cpt/"), showdown_mix = paste0(b, "dfs/showdown-mix/"), showdown_mixall = paste0(b, "dfs/showdown-mixall/"), track = paste0(b, "dfs/track/"))
   paste0('<div class="subnav">', paste0(sprintf('<a class="%s" href="%s">%s</a>', ifelse(names(it) == active, "on", ""), hr, it), collapse = ""), '</div>')
 }
 DFS_SUBNAV_CSS <- '.subnav{display:flex;flex-wrap:wrap;gap:6px;margin:.2rem 0 .8rem}.subnav a{padding:6px 14px;border:1px solid var(--bd);border-radius:999px;text-decoration:none;color:var(--fg);font-size:14px}
