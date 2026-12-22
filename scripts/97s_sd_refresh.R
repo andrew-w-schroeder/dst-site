@@ -30,6 +30,9 @@
 #   joint mix (captain position, 2 QBs, K / D/ST / TE in or out, captain's team heavy / even / light), each the best projection
 #   that fits, with Captain spread inside each captain position (variant chosen by 91s_sd_captain.R's back-test; SDS$mix).
 #   Code: sd_mix_utils.R (shared with the back-test and 98s). Frozen with the other two (lineups_mix).
+# 2026-12-22 (Andrew): "Model 150 (test)" (dfs/showdown-model150/): 150 lineups ranked by their modelled chance of being the best one (91w's
+#   ranking model; SDS$rank from 91x_sd_rank_fit.R, code in sd_mix_utils.R). Frozen as lineups_rank150; the same ranking without the
+#   "2 of 6 slots different" rule is frozen as lineups_rank150p for the Track record only (no tab). Without SDS$rank nothing changes.
 # Env: STAT_API_KEY; SD_SA_BASE (test server only).
 # ==============================================================================
 local({
@@ -153,11 +156,17 @@ mixall_build <- function(d, base, n_l = SDS$rules$n) {
     for (k in rev(seq_along(keep))) { if (all(all_p %in% covered(c(keep[-k], forced)))) { drop <- k; break } }
     keep <- keep[-(if (is.na(drop)) length(keep) else drop)] }
   structure(c(keep, forced), forced = fn) }
-lu_tbl <- function(bl, d) { L <- bind_rows(lapply(seq_along(bl), \(k) { b <- bl[[k]]; bind_rows(
+## Model 150 (test) (Andrew 2026-12-22): list(main, pure); favourite and total from the game's last pre-kickoff line, as in the back-test
+RANK <- if (!is.null(MIX) && exists("sd_rank_build", inherits = FALSE)) SDS$rank else NULL
+rank_build <- function(d, gid, n_l) { v <- dst_v[dst_v$game_id == gid, ]; sp <- if (nrow(v) && "spread" %in% names(v)) v$spread[match(d$team, v$team)] else NA_real_
+  d$spread_team <- sp; d$fav <- (sp > 0) %in% TRUE; d$total <- if (nrow(v) && "total_line" %in% names(v)) v$total_line[1] else NA_real_
+  sd_rank_build(d, RANK$all, n_l, as.integer(SDS$rules$md)) }
+lu_tbl <- function(bl, d, keep_order = FALSE) { L <- bind_rows(lapply(seq_along(bl), \(k) { b <- bl[[k]]; bind_rows(
     tibble(lineup = k, slot = "CPT", name = d$name[b$cpt], pos = d$pos[b$cpt], team = d$team[b$cpt], salary = d$cpt_salary[b$cpt], proj = 1.5 * d$proj[b$cpt], dk_id = d$cpt_id[b$cpt]),
     tibble(lineup = k, slot = "FLEX", name = d$name[b$flex], pos = d$pos[b$flex], team = d$team[b$flex], salary = d$salary[b$flex], proj = d$proj[b$flex], dk_id = d$export_id[b$flex])) }))
   ## cards in order of projection (Captain spread builds its forced captains first)
   o <- L |> group_by(lineup) |> summarise(p = sum(proj), .groups = "drop") |> arrange(desc(p)) |> mutate(new = row_number())
+  if (keep_order) return(L)                                                  # Model 150: in order of modelled chance
   L |> mutate(lineup = o$new[match(lineup, o$lineup)]) |> arrange(lineup, slot != "CPT") }
 
 SEC <- list(); n_built <- 0L
@@ -218,8 +227,11 @@ for (i in seq_len(nrow(gm))) {
   N150 <- as.integer(Sys.getenv("SD_N_BIG", "150"))
   bma150 <- if (!is.null(MIX)) tryCatch(mixall_build(d, mix_build(d, N150), N150), error = function(e) { message("showdown: Winners' mix all 150 — ", conditionMessage(e)); NULL }) else NULL
   Lma150 <- if (!is.null(bma150)) lu_tbl(bma150, d) else NULL
+  rk <- if (!is.null(RANK)) tryCatch(rank_build(d, g$game_id, N150), error = function(e) { message("showdown: Model 150 — ", conditionMessage(e)); NULL }) else NULL
+  Lr <- if (length(rk$main)) lu_tbl(rk$main, d, TRUE) else NULL; Lrp <- if (length(rk$pure)) lu_tbl(rk$pure, d, TRUE) else NULL
   LU <- list(game_id = g$game_id, label = lab, ko = g$ko, built = NOW, lineups = L, lineups_cpt = Lc, cpt_thr = CPT_THR, cpt_forced = d$name[sk_i],
-             lineups_mix = Lm, mix_variant = MIX$variant, lineups_mixall = Lma, mixall_forced = attr(bma, "forced"), lineups_mixall150 = Lma150, mixall150_forced = attr(bma150, "forced"), pool = pool, frozen = FALSE)
+             lineups_mix = Lm, mix_variant = MIX$variant, lineups_mixall = Lma, mixall_forced = attr(bma, "forced"), lineups_mixall150 = Lma150, mixall150_forced = attr(bma150, "forced"),
+             lineups_rank150 = Lr, lineups_rank150p = Lrp, rank_built = RANK$built, pool = pool, frozen = FALSE)
   saveRDS(LU, lu_f); n_built <- n_built + 1L
   write.csv(pool |> transmute(game_id = g$game_id, refreshed = isoz(NOW), name, pos, team, salary, cpt_salary, proj = round(proj, 3), src, injury_status, dk_id = export_id, cpt_id),
             file.path(SD_LIVE, sprintf("sd_proj_%s.csv", g$game_id)), row.names = FALSE)
@@ -237,6 +249,8 @@ if (!is.null(MIX)) MODELS$mixall150 <- list(dir = "showdown-mixall150", nav = "s
                                             csv = "DK_showdown_mixall150_%s.csv", bt = "mixall150", cards = FALSE)   # no cards: table + CSV + entries form
 bts_txt <- function(b) if (is.null(b)) "" else sprintf("%d flagship showdowns 2023–26, each season left out: %.2f cashes per 20, %.1f%% of games with no cash, %.1f%% with 2 or fewer, %d games with a top-0.1%% lineup, ROI %+.0f%% (%+.0f%% without the best game)",
   b$games, b$cash, 100 * b$zero, 100 * b$le2, as.integer(round(b$top01)), 100 * b$roi, 100 * b$roi_wo)
+if (!is.null(RANK)) MODELS$rank150 <- list(dir = "showdown-model150", nav = "showdown_model150", name = "Model 150 (test)", lu = "lineups_rank150",
+                                           csv = "DK_showdown_model150_%s.csv", bt = "rank150", cards = FALSE)   # Andrew 2026-12-22
 for (MD in names(MODELS)) { M <- MODELS[[MD]]
 odir <- file.path(SITE_DIR, "dfs", M$dir); dir.create(odir, recursive = TRUE, showWarnings = FALSE)
 sec_html <- vapply(SEC, \(s) {
@@ -248,9 +262,9 @@ sec_html <- vapply(SEC, \(s) {
   csv <- sprintf(M$csv, s$g$game_id)
   fc <- if (MD == "cpt") sprintf("<p class='s'><b>Captains required</b> (QB / RB / WR / TE projected %s+ DK points): %s.</p>", format(s$LU$cpt_thr %||% CPT_THR),
                                  if (length(s$LU$cpt_forced)) paste(s$LU$cpt_forced, collapse = ", ") else "none") else
-        if (MD %in% c("mix", "mixall", "mixall150")) { cc <- table(factor(L$pos[L$slot == "CPT"], c("WR", "RB", "QB", "TE", "DST", "K"))); cc <- cc[cc > 0]
-          paste0(sprintf("<p class='s'><b>Captain positions</b> (winners' mix): %s. Lineups with 2 QBs %d, a kicker %d, a D/ST %d, a TE %d of %d.</p>",
-                  paste(names(cc), cc, collapse = " · "), sum(tapply(L$pos == "QB", L$lineup, sum) == 2), sum(tapply(L$pos == "K", L$lineup, any)),
+        if (MD %in% c("mix", "mixall", "mixall150", "rank150")) { cc <- table(factor(L$pos[L$slot == "CPT"], c("WR", "RB", "QB", "TE", "DST", "K"))); cc <- cc[cc > 0]
+          paste0(sprintf("<p class='s'><b>Captain positions</b>%s: %s. Lineups with 2 QBs %d, a kicker %d, a D/ST %d, a TE %d of %d.</p>",
+                  if (MD == "rank150") "" else " (winners' mix)", paste(names(cc), cc, collapse = " · "), sum(tapply(L$pos == "QB", L$lineup, sum) == 2), sum(tapply(L$pos == "K", L$lineup, any)),
                   sum(tapply(L$pos == "DST", L$lineup, any)), sum(tapply(L$pos == "TE", L$lineup, any)), nl),
                  if (MD %in% c("mixall", "mixall150")) { fz <- s$LU[[paste0(MD, "_forced")]]
                    sprintf("<p class='s'><b>Every projected player in at least one lineup:</b> %d lineups added for %s.</p>", length(fz),
@@ -277,8 +291,11 @@ sec_html <- vapply(SEC, \(s) {
   ptab <- ""
   paste0(h, fc, sprintf("<p class='s'>%s %d lineups. Not reserving? <a href='%s' download>New-lineups CSV (%d lineups)</a> for DK &rarr; Lineups &rarr; Upload Lineups.</p>", when, nl, csv, nl),
          if (length(cards)) sprintf("<div class='sdwrap'><div class='sdrow'>%s</div></div>", paste0(cards, collapse = "")) else "", ex_html, ptab) }, "")
-note <- paste0("<p class='s'>For the DK NFL Showdown Play-Action [20 Entry Max] of each primetime game and every game with its own kickoff slot (international, holiday and Saturday games) ($200K–$400K, ~80–120K entries). ",
+note <- paste0("<p class='s'>For the DK NFL Showdown ", if (MD == "rank150") "$0.50 mini-MAX [150 Entry Max]" else "Play-Action [20 Entry Max]", " of each primetime game and every game with its own kickoff slot (international, holiday and Saturday games)", if (MD == "rank150") ". " else " ($200K–$400K, ~80–120K entries). ",
   "Captain scores 1.5× (salary 1.5×). Projections in DK points: props for skill players (the Players page), the kicker model + salary + DK average for kickers, Vegas-only D/ST. ",
+  if (MD == "rank150") paste0("<b>Test build (Andrew 2026-12-22), shown next to Winners' mix all 150 until enough new games are in.</b> <b>Build:</b> of the 10,000 highest-projected legal lineups, the 150 a model gives the best chance of being the game's best lineup, ",
+          "at least 2 of 6 slots different, in order of that chance. The model learned from about 1,000 past Showdowns which kinds of lineups end up best (captain and flex positions, who is paired with whom, salary left, spread of outcomes, favourite, total); it uses no ownership. ",
+          "Unlike Winners' mix all 150, not every projected player is used and a kicker can captain. <b>Back-test</b> (999 games 2023–26, each season left out): its best lineup was closer to the best possible one than Winners' mix all 150 in 506 games and further in 308; it had the exact best lineup about as often (4.2% against 4.0%).") else
   sprintf("<b>Build:</b> %sthe 20 best projections with no player lacking props / a model, %s, at least 2 of 6 slots different (a captain swap counts).",
           if (MD == "cpt") sprintf("every QB / RB / WR / TE projected %s+ DK points captains at least one lineup (his best lineup); the rest are ", format(CPT_THR)) else
           if (MD %in% c("mix", "mixall") && !is.null(MIX$prof)) paste0("the 20 lineups follow the make-up of every lineup that won $100+ in the Showdown Play-Actions and Millionaires of 2023–26 (",

@@ -19,8 +19,10 @@ on:
     - cron: "28 14 * * 0"     # Sun 3:05 pm EST: after inactives for the 4:05 / 4:25 games [shown 5 20 * * 0]
     - cron: "53 20 * * 0"     # Sun 7:15 pm EST: before Sunday Night Football [shown 15 0 * * 1]
     - cron: "38 20 * * 1"     # Mon 7:00 pm EST: before Monday Night Football [shown 0 0 * * 2]
-    - cron: "23 17 * * 6"     # Sat 3:45 pm EST: before SEA @ PHI (Showdown tab) [shown 45 20 * * 6]
-    - cron: "43 20 * * 6"     # Sat 7:05 pm EST: before CHI @ BUF (Showdown tab) [shown 5 0 * * 0]
+    - cron: "8 11 * * 5"      # Fri 11:45 am EST: before GB @ CHI (Showdown tab) [shown 45 16 * * 5]
+    - cron: "53 16 * * 5"     # Fri 3:15 pm EST: before BUF @ DEN (Showdown tab) [shown 15 20 * * 5]
+    - cron: "38 20 * * 5"     # Fri 7:00 pm EST: before LA @ SEA (Showdown tab) [shown 0 0 * * 6]
+    - cron: "53 16 * * 6"     # Sat 3:15 pm EST: before CIN @ IND (Showdown tab) [shown 15 20 * * 6]
   push:                      # site_publish.R from RStudio, or a file edited on GitHub
     branches: [main]
     paths: ["output/**", "scripts/**", "data/lines/qb_override.csv", "data/lines/k_override.csv", "data/dfs/DKSalaries*.csv", "data/players/props_ci_*.csv", ".github/workflows/site_refresh.yml"]
