@@ -21,7 +21,7 @@ STADIUMS_SITE <- tibble::tribble(               # outdoor / retractable venues (
   "MAD01", 40.4531, -3.6883, "SAO00", -23.5453, -46.4742, "DUB00", 53.3607, -6.2512, "BER00", 52.5147, 13.2395)
 utc_time <- function(x) as.POSIXct(sub("Z$", "", x), format = "%Y-%m-%dT%H:%M:%S", tz = "UTC")
 iso_utc  <- function(t) format(t, "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
-WX_COLS  <- c("pulled_at", "game_id", "kickoff", "temp", "wind", "gust", "precip_prob", "precip_in", "precip_max")   # precip_max added 2026-09-25 (older rows NA)
+WX_COLS  <- c("pulled_at", "game_id", "kickoff", "temp", "wind", "gust", "precip_prob", "precip_in", "precip_max", "obs_wx", "obs_at")   # precip_max added 2026-09-25, obs_* (station report near kickoff) 2026-12-23 (older rows NA)
 
 # this week's games from the nflverse schedule (roof, stadium, kickoff in UTC)
 week_games <- function(season, week) {
@@ -56,11 +56,52 @@ wx_fetch1 <- function(lat, lon, ko) {          # temp / wind: mean over kickoff 
 
 read_wx_hist <- function(file) {
   if (!file.exists(file)) return(tibble::tibble(pulled_at = character(), game_id = character(), kickoff = character(), temp = numeric(),
-                                                wind = numeric(), gust = numeric(), precip_prob = numeric(), precip_in = numeric(), precip_max = numeric()))
+                                                wind = numeric(), gust = numeric(), precip_prob = numeric(), precip_in = numeric(), precip_max = numeric(), obs_wx = character(), obs_at = character()))
   h <- tibble::as_tibble(utils::read.csv(file, stringsAsFactors = FALSE, colClasses = c(pulled_at = "character", game_id = "character", kickoff = "character")))
-  for (v in setdiff(WX_COLS, names(h))) h[[v]] <- NA_real_
+  for (v in setdiff(WX_COLS, names(h))) h[[v]] <- if (v %in% c("obs_wx", "obs_at")) NA_character_ else NA_real_
+  for (v in c("obs_wx", "obs_at")) h[[v]] <- as.character(h[[v]])                 # an all-empty column is read as logical
   h[WX_COLS]
 }
+
+## ---- What is falling at the stadium right now? (Andrew 2026-12-23; JAX @ BAL wk 9 showed 45% while it was raining) ----
+## A forecast only gives a chance. For games that kick off within OBS_HOURS the refresh also reads the nearest airport's latest weather report
+## (METAR; National Weather Service, else aviationweather.gov; free, no key), so the page can say "raining now". Retractable and foreign venues
+## without an entry are skipped. Any failure leaves the forecast alone.
+OBS_HOURS <- 3.5
+WX_STATION <- c(GNB00 = "KGRB", BUF00 = "KBUF", CLE00 = "KBKL", IND00 = "KIND", JAX00 = "KCRG", MIA00 = "KOPF", NYC01 = "KTEB", PIT00 = "KAGC", WAS00 = "KDCA",
+                SFO01 = "KSJC", TAM00 = "KTPA", DAL00 = "KDFW", DEN00 = "KAPA", CHI98 = "KMDW", KAN00 = "KMKC", BAL00 = "KDMH", CAR00 = "KCLT", CIN00 = "KLUK",
+                NAS00 = "KBNA", BOS00 = "KOWD", PHI00 = "KPHL", SEA00 = "KBFI", PHO00 = "KPHX", HOU00 = "KHOU")
+# "KPHL 250054Z 09012G20KT 3SM -RA BR ..." -> "light rain"; "none" when nothing falls at the station; NA = unreadable
+metar_wx <- function(raw) vapply(raw, function(x) {
+  if (is.na(x) || !nzchar(x)) return(NA_character_)
+  tk <- strsplit(trimws(sub("\\bRMK\\b.*$", "", x)), "\\s+")[[1]]; if (length(tk) < 4) return(NA_character_)
+  w <- tk[grepl("^(-|\\+)?(MI|PR|BC|DR|BL|SH|TS|FZ)?(DZ|RA|SN|SG|PL|GR|GS|IC|UP)+$", tk)]; if (!length(w)) return("none")
+  k <- if (any(grepl("RA|DZ|UP", w))) "rain" else if (any(grepl("SN|SG|PL|GS", w))) "snow" else return("none")
+  w <- w[grepl(if (k == "rain") "RA|DZ|UP" else "SN|SG|PL|GS", w)]
+  paste0(if (any(startsWith(w, "+"))) "heavy " else if (all(startsWith(w, "-") | grepl("^DZ$", w))) "light " else "", k) }, "", USE.NAMES = FALSE)
+wx_get <- function(url) { h <- curl::new_handle(useragent = "dst-site weather check (github.com/andrew-w-schroeder/dst-site)", timeout = 15, followlocation = TRUE)
+  r <- curl::curl_fetch_memory(url, h); if (r$status_code != 200) stop("HTTP ", r$status_code); jsonlite::fromJSON(rawToChar(r$content)) }
+wx_observe <- function(stn, now) {                 # latest report no older than 80 minutes: list(wx, at) or NULL
+  pick <- function(raw, t, txt = NULL) { w <- metar_wx(raw)
+    if (!is.null(txt)) { tx <- tolower(txt); f <- ifelse(is.na(tx) | !nzchar(tx), NA, ifelse(grepl("rain|drizzle|shower|thunder", tx) & !grepl("vicinity", tx), "rain", ifelse(grepl("snow", tx), "snow", "none"))); w <- ifelse(is.na(w), f, w) }
+    ok <- which(!is.na(w) & !is.na(t) & t <= now + 600 & t >= now - 80 * 60); if (!length(ok)) return(NULL); i <- ok[which.max(t[ok])]; list(wx = w[i], at = iso_utc(t[i])) }
+  a <- tryCatch({ p <- wx_get(sprintf("https://api.weather.gov/stations/%s/observations?limit=6", stn))$features$properties; pick(as.character(p$rawMessage), utc_time(substr(p$timestamp, 1, 19)), as.character(p$textDescription)) }, error = function(e) NULL)
+  if (!is.null(a)) return(a)
+  tryCatch({ p <- wx_get(sprintf("https://aviationweather.gov/api/data/metar?ids=%s&format=json&hours=2", stn)); t <- if (is.numeric(p$obsTime)) as.POSIXct(p$obsTime, origin = "1970-01-01", tz = "UTC") else utc_time(sub(" ", "T", substr(p$reportTime, 1, 19))); pick(as.character(p$rawOb), t) }, error = function(e) NULL)
+}
+
+## ---- Rain in the live D/ST projections (Andrew 2026-12-23; 39r_dst_rain_test.R passed its preset rule: claude/rain-test.md) ----
+## projection + term x (chance of rain - the usual share of rainy outdoor games); indoor games get 0. term = extra D/ST points when it rains at
+## kickoff beyond spread, total, venue, wind, cold and snow, 2001-25 (what 39r used for 2026). Update both once a year (39r, rain_history.rds).
+RAIN_DST  <- c(espn = 0.441, yahoo = 0.313, ffpc = 0.383)
+RAIN_BASE <- 0.0608
+## chance of rain at kickoff from the forecast amount (inches, 1 h before to 3 h after kickoff): 39r's curve on 879 games, read off its report
+## (dry 2%, up to 0.05 in 37%, 0.05-0.15 43%, 0.15-0.24 49%, 0.24+ 63%). Rain at the nearest airport within 90 minutes of kickoff = 100%;
+## a dry report keeps the forecast's chance, since rain can still arrive.
+rain_chance <- function(precip_in, obs_wx = NA, obs_at = NA, kickoff = as.POSIXct(NA)) {
+  p <- ifelse(is.na(precip_in), NA_real_, ifelse(precip_in < 0.005, 0.02, stats::plogis(-0.84 + 2.16 * sqrt(pmax(precip_in, 0)))))
+  near <- as.numeric(difftime(kickoff, utc_time(as.character(obs_at)), units = "mins")); ifelse(grepl("rain", obs_wx) & !is.na(near) & near <= 90, 1, p) }
+rain_points <- function(system, indoor, chance) { b <- unname(RAIN_DST[system]); if (is.na(b)) b <- 0; ifelse(indoor %in% 0 & !is.na(chance), b * (chance - RAIN_BASE), 0) }
 
 # fetch forecasts for games not yet started (skips games pulled < min_gap minutes ago, so D/ST and
 # kickers share one fetch per run); returns the history
@@ -70,10 +111,22 @@ wx_update <- function(file, games, now, min_gap = 30, skip = nzchar(Sys.getenv("
   recent <- hist$game_id[!is.na(utc_time(hist$pulled_at)) & as.numeric(difftime(now, utc_time(hist$pulled_at), units = "mins")) < min_gap]
   todo <- dplyr::inner_join(games, STADIUMS_SITE, by = "stadium_id")
   todo <- todo[todo$roof != "dome" & todo$kickoff > now & !todo$game_id %in% recent, ]
-  new <- purrr::map_dfr(seq_len(nrow(todo)), function(i) {
-    w <- wx_fetch1(todo$lat[i], todo$lon[i], todo$kickoff[i]); if (is.null(w)) return(NULL)
-    dplyr::bind_cols(tibble::tibble(pulled_at = iso_utc(now), game_id = todo$game_id[i], kickoff = iso_utc(todo$kickoff[i])), w)
-  })
+  ## Andrew 2026-12-22 (wk 16: HOU @ PHI and GB @ CHI blank on the D/ST page): one failed request left a game without a forecast until the
+  ## next refresh. Games that fail are asked for again after 5, 15 and 30 s (no new round once 90 s have gone by, so an outage can't stall the run).
+  got <- vector("list", nrow(todo)); left <- seq_len(nrow(todo)); t_wx <- Sys.time(); op <- options(timeout = 20); on.exit(options(op), add = TRUE)
+  for (pause in c(0, 5, 15, 30)) {
+    if (!length(left) || (pause > 0 && as.numeric(difftime(Sys.time(), t_wx, units = "secs")) > 90)) break
+    Sys.sleep(pause)
+    for (i in left) { w <- tryCatch(wx_fetch1(todo$lat[i], todo$lon[i], todo$kickoff[i]), error = function(e) NULL); if (is.null(w)) next
+      got[[i]] <- dplyr::bind_cols(tibble::tibble(pulled_at = iso_utc(now), game_id = todo$game_id[i], kickoff = iso_utc(todo$kickoff[i])), w) }
+    left <- which(vapply(got, is.null, NA))
+  }
+  if (length(left)) message("weather: no forecast after retries for ", paste(todo$game_id[left], collapse = ", "), " (stored values are used where there are any)")
+  new <- dplyr::bind_rows(got)
+  if (nrow(new)) { new$obs_wx <- NA_character_; new$obs_at <- NA_character_; g <- todo[match(new$game_id, todo$game_id), ]
+    for (i in which(as.numeric(difftime(g$kickoff, now, units = "hours")) <= OBS_HOURS & g$stadium_id %in% names(WX_STATION))) {
+      o <- tryCatch(wx_observe(WX_STATION[[g$stadium_id[i]]], now), error = function(e) NULL)
+      if (is.null(o)) message("weather: no station report for ", new$game_id[i]) else { new$obs_wx[i] <- o$wx; new$obs_at[i] <- o$at; message("weather: ", new$game_id[i], " at ", WX_STATION[[g$stadium_id[i]]], ": ", o$wx) } } }
   if (nrow(new)) { hist <- dplyr::bind_rows(hist, new); dir.create(dirname(file), recursive = TRUE, showWarnings = FALSE)
                    utils::write.csv(hist, file, row.names = FALSE); message("weather: ", nrow(new), " forecasts from Open-Meteo") }
   else if (nrow(todo)) message("weather: no new forecasts (fetch failed) — using stored values")
@@ -81,11 +134,11 @@ wx_update <- function(file, games, now, min_gap = 30, skip = nzchar(Sys.getenv("
 }
 # newest forecast pulled before kickoff, per game (started games stay frozen at their last pre-kickoff forecast)
 wx_latest <- function(hist) {
-  if (!nrow(hist)) return(tibble::tibble(game_id = character(), temp = numeric(), wind = numeric(), gust = numeric(), precip_prob = numeric(), precip_in = numeric(), precip_max = numeric(), wx_time = as.POSIXct(character())))
+  if (!nrow(hist)) return(tibble::tibble(game_id = character(), temp = numeric(), wind = numeric(), gust = numeric(), precip_prob = numeric(), precip_in = numeric(), precip_max = numeric(), obs_wx = character(), obs_at = character(), wx_time = as.POSIXct(character())))
   h <- dplyr::mutate(hist, t = utc_time(pulled_at), ko = utc_time(kickoff))
   h <- h[!is.na(h$t) & h$t < h$ko, ]
   h <- dplyr::ungroup(dplyr::slice_max(dplyr::group_by(h, game_id), t, n = 1, with_ties = FALSE))
-  dplyr::transmute(h, game_id, temp, wind, gust, precip_prob, precip_in, precip_max = dplyr::coalesce(precip_max, precip_in / 3), wx_time = t)   # old rows: 3-h total / 3
+  dplyr::transmute(h, game_id, temp, wind, gust, precip_prob, precip_in, precip_max = dplyr::coalesce(precip_max, precip_in / 3), obs_wx = if ("obs_wx" %in% names(h)) obs_wx else NA_character_, obs_at = if ("obs_at" %in% names(h)) obs_at else NA_character_, wx_time = t)   # old rows: 3-h total / 3
 }
 # Rain intensity from the peak hourly rate in the rain window (NWS: light < 0.10 in/h, moderate 0.10–0.30, heavy > 0.30).
 # The forecast amount is one best-guess run, so "60% chance, light" is common; the chance says whether it rains at all.
@@ -97,12 +150,16 @@ wind_cls <- function(x) ifelse(is.na(x), "", ifelse(x > 25, "wx2", ifelse(x > 15
 rain_txt <- function(prob, mx) ifelse(is.na(prob), "", paste0(round(prob), "% rain", ifelse(is.na(rain_level(mx)) | !nzchar(coalesce(rain_level(mx), "")), "", paste0(" (", rain_level(mx), ")"))))
 wspan <- function(txt, cls) ifelse(nzchar(cls), sprintf('<span class="%s">%s</span>', cls, txt), txt)
 # compact label: "64° · 8 mph (g 17) · 60% rain (moderate)"; html = TRUE colours wind / gust > 15 / 25 mph and likely moderate / heavy rain
-wx_label <- function(indoor, temp, wind, gust, precip_prob, precip_max = NA, html = FALSE) {
+wx_label <- function(indoor, temp, wind, gust, precip_prob, precip_max = NA, html = FALSE, obs = NA, obs_at = NA) {
   w <- paste0(round(wind), " mph"); g <- ifelse(is.na(gust), "", paste0("(g ", round(gust), ")")); r <- rain_txt(precip_prob, precip_max)
   if (html) { w <- wspan(w, wind_cls(wind)); g <- ifelse(nzchar(g), wspan(g, wind_cls(gust)), g); r <- ifelse(nzchar(r), wspan(r, rain_cls(precip_prob, precip_max)), r) }
   ifelse(indoor %in% 1, "indoor", ifelse(is.na(wind), "—",
-    paste0(ifelse(is.na(temp), "", paste0(round(temp), "° · ")), w, ifelse(nzchar(g), paste0(" ", g), ""), ifelse(nzchar(r), paste0(" · ", r), ""))))
+    paste0(ifelse(is.na(temp), "", paste0(round(temp), "° · ")), w, ifelse(nzchar(g), paste0(" ", g), ""), ifelse(nzchar(r), paste0(" · ", r), ""), obs_txt(obs, obs_at, html))))
 }
+# " · raining at 7:54 PM (light)" from the last station report before kickoff; nothing when there is no report
+obs_txt <- function(obs, at, html = FALSE) { t <- utc_time(as.character(at)); tm <- ifelse(is.na(t), "", paste0(" at ", sub("^0", "", format(t, "%I:%M %p", tz = "America/New_York"))))
+  k <- ifelse(grepl("rain", obs), "raining", ifelse(grepl("snow", obs), "snowing", ifelse(obs %in% "none", "dry", ""))); lv <- ifelse(grepl("light", obs), " (light)", ifelse(grepl("heavy", obs), " (heavy)", ""))
+  s <- ifelse(nzchar(k), paste0(k, tm, lv), ""); if (html) s <- ifelse(k %in% c("raining", "snowing"), wspan(s, ifelse(grepl("heavy", obs), "wx2", "wx1")), s); ifelse(nzchar(s), paste0(" · ", s), "") }
 
 ## ---- Tiers: optimal 1-D grouping (Jenks natural breaks by dynamic programming) ----
 # Returns tier (1 = best) and whether the drop into each tier is a clear break (gap > `clear`).

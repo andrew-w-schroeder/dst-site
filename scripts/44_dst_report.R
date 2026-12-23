@@ -76,7 +76,7 @@ make_proj_tbl <- function(pred, html = FALSE, label = "") {       # same columns
   if ("vegas_proj" %in% names(pred)) t <- t %>% mutate(`Vegas rk` = rank_pts(rank(-pred$vegas_proj, ties.method = "first"), pred$vegas_proj), .after = Proj)
   if (any(!is.na(pred[["ecr_rank"]] %||% NA))) t <- t %>% mutate(ECR = ecr_cell(pred$ecr_rank, pred$ecr_avg, pred$ecr_sd, html), .after = Proj)   # right of Proj (Andrew 2026-09-29)
   if ("wx_wind" %in% names(pred)) t <- t %>% mutate(Weather = wx_label(pred$indoor, pred$wx_temp, pred$wx_wind, pred$wx_gust, pred$wx_precip_prob,
-                                                                       if ("wx_precip_max" %in% names(pred)) pred$wx_precip_max else pred$wx_precip_in / 3, html = html),
+                                                                       if ("wx_precip_max" %in% names(pred)) pred$wx_precip_max else pred$wx_precip_in / 3, html = html, obs = if ("wx_obs" %in% names(pred)) pred$wx_obs else NA, obs_at = if ("wx_obs_at" %in% names(pred)) pred$wx_obs_at else NA),
                                                     .after = all_of(if ("Kickoff" %in% names(t)) "Kickoff" else "Venue")) %>%
     select(-Venue)                                                   # Weather already says "indoor"
   t <- t %>% mutate(Tier = tiers(pred$proj)$tier, .after = Rank)
@@ -90,7 +90,7 @@ base <- parts[[1]]$pred %>% transmute(team, Opp = paste0(ifelse(home == 1, "vs "
 if (refreshed) base <- base %>% mutate(Kickoff = kickoff(parts[[1]]$pred), .after = Opp) %>%
   mutate(`Δ Opp implied` = signed(parts[[1]]$pred$implied_opp - parts[[1]]$pred$implied_opp_base), .after = `Opp implied`)
 wx_p1 <- function(html) with(parts[[1]]$pred, wx_label(indoor, wx_temp, wx_wind, wx_gust, wx_precip_prob,
-                                                      if (exists("wx_precip_max")) wx_precip_max else wx_precip_in / 3, html = html))
+                                                      if (exists("wx_precip_max")) wx_precip_max else wx_precip_in / 3, html = html, obs = if (exists("wx_obs")) wx_obs else NA, obs_at = if (exists("wx_obs_at")) wx_obs_at else NA))
 if ("wx_wind" %in% names(parts[[1]]$pred)) base <- base %>% mutate(Weather = wx_p1(FALSE), .after = `Opp implied`)
 if (refreshed) base <- base %>% rename(!!DLAB_OPP := `Δ Opp implied`)
 cmp <- reduce(imap(parts, function(p, s) p$pred %>% transmute(team, !!paste(p$SC$label, "proj") := round(proj, 2), !!paste(p$SC$label, "rank") := as.integer(rank),
@@ -123,7 +123,7 @@ compare_gloss <- tribble(~term, ~definition,
   "Tier", "natural-break tier of the projection (optimal 1-D grouping into 6 tiers; 1 = best). A solid line above a tier = the drop into it is larger than the model's typical ± (a clear break); dashed = a softer break",
   "<System> tier", "tier of that system's projection (see Tier)",
   "Trend", "the projection over time: open dot = the week's first weekly model run (normally Tuesday), filled dots = one per page refresh; green = up since then, red = down. Hover a dot for date, time and value",
-  "Weather", "Open-Meteo forecast. Temperature and sustained wind: mean over kickoff + 2 h; gust: max. Rain: chance (max hourly) and intensity (peak hourly rate: light < 0.10 in/h, moderate 0.10–0.30, heavy > 0.30) from 1 h before to 3 h after kickoff, since a wet field matters too. Highlighted: wind or gust over 15 mph (light red) / 25 mph (dark red); likely (50%+) moderate rain (light red) / heavy rain (dark red). Display only: the D/ST model's weather inputs come from the weekly run",
+  "Weather", "Open-Meteo forecast. Temperature and sustained wind: mean over kickoff + 2 h; gust: max. Rain: chance (max hourly) and intensity (peak hourly rate: light < 0.10 in/h, moderate 0.10–0.30, heavy > 0.30) from 1 h before to 3 h after kickoff, since a wet field matters too. Highlighted: wind or gust over 15 mph (light red) / 25 mph (dark red); likely (50%+) moderate rain (light red) / heavy rain (dark red). Within about 3 hours of kickoff, raining / dry is the latest report from the nearest airport, not a forecast. Rain counts in the projection (since 2026-12-23): up to about +0.4 ESPN, +0.3 Yahoo and FFPC points when it is raining at kickoff, scaled by the forecast's chance before that. Temperature and wind are display only (tested: no gain)",
   "Opp QB", "the opponent's projected starting QB. Each refresh re-checks it: override file > Sleeper + Ourlads depth charts when both differ from the schedule > nflverse schedule QB unless ruled out > Sleeper, then Ourlads depth chart (QB1 unless Out / Doubtful / IR, else the first healthy backup). A changed starter is re-scored exactly (his career rates + the offense's rates weighted to his snaps). (O) / (D) / (Q) = injury status, \u21BB = changed since the weekly run, \u26A0 = a source disagrees; hover for the sources and depth charts. Started games keep their pre-kickoff QB",
   "Team (hover)", "hover or tap a team to see what moves its projection vs an average D/ST this week (Vegas lines excluded)",
   "Δ Opp implied", "change in the opponent's Vegas implied points since the week's first weekly model run, normally Tuesday (negative = good for this D/ST)",

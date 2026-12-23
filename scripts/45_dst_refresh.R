@@ -127,7 +127,7 @@ lines <- games %>% left_join(latest, by = "game_id") %>%
   mutate(locked = !is.na(ko) & NOW >= ko, src = ifelse(is.na(home_spread), "weekly run", "sportsbooks"))
 message(sprintf("lines: %d games · %d from sportsbooks · %d locked", nrow(lines), sum(lines$src == "sportsbooks"), sum(lines$locked)))
 
-## ---- 3b. Weather forecasts (display only for D/ST; shared with the kicker refresh) ----
+## ---- 3b. Weather forecasts (D/ST: rain counts in the projection since 2026-12-23, wind / temperature display only; shared with the kicker refresh) ----
 wk_games <- tryCatch(week_games(SEASON, WEEK), error = function(e) NULL)
 wx <- tryCatch(wx_latest(wx_update(WX_CSV, wk_games, NOW)), error = function(e) { message("weather: ", conditionMessage(e)); wx_latest(read_wx_hist(WX_CSV)) })
 
@@ -231,12 +231,12 @@ apply_lines <- function(te, lines) {
     mutate(spread = coalesce(sp, spread), total_line = coalesce(tot, total_line),
            implied_opp = (total_line - spread) / 2, implied_own = (total_line + spread) / 2) %>% select(-sp, -tot)
 }
-score <- function(b, te) {
+score <- function(b, te, rain = 0) {                   # rain = points added per team (site_utils.R rain_points; Andrew 2026-12-23)
   M <- b$main
   out <- tibble(team = te$team, spread = te$spread, total_line = te$total_line, implied_opp = te$implied_opp,
                 enet = lin_pred(M$enet, te), ridge = lin_pred(M$ridge, te), components = comp_pred(M$comp, b$specs, te, b$SC))
-  out$proj <- rowMeans(as.matrix(out[b$final_models]))
-  boot <- sapply(b$boot, blend_pred, te = te, sc = b$SC, specs = b$specs, models = b$final_models)
+  out$proj <- rowMeans(as.matrix(out[b$final_models])) + rain
+  boot <- sapply(b$boot, blend_pred, te = te, sc = b$SC, specs = b$specs, models = b$final_models) + rain
   od <- outcome_dist(out$proj, b$unc$proj, b$unc$resid, b$unc$bw, b$unc$n_sim, b$unc$seed)
   sp <- dst_sim_probs(b$sim, te, out$proj, b$SC)       # component simulation (bundles from 2026-09-25 on): P(10+), P(<3), P(15+)
   if (!is.null(sp)) { od$p_boom <- sp$p_boom; if ("p_bust" %in% names(sp)) od$p_bust <- sp$p_bust; od$p_ceiling <- sp$p_ceiling; od$sim_sd <- sp$sim_sd }
@@ -255,17 +255,22 @@ for (s in names(bundles)) {
   sw <- swap_qbs(b, if (can_swap && !is.null(starters)) starters %>% select(team, qb_id, qb_name) else NULL)
   if (!is.null(av) && !is.null(b$avail)) { b_av <- b; b_av$te <- sw$te; sw$te <- swap_avail(b_av, av$status, av$override)$te }
   te_now <- apply_lines(sw$te, lines)
-  now  <- score(b, te_now)
+  kr <- if (!is.null(wk_games)) wk_games$kickoff[match(wx$game_id, wk_games$game_id)] else rep(as.POSIXct(NA), nrow(wx))
+  rch <- tryCatch(rain_chance(wx$precip_in, wx$obs_wx, wx$obs_at, kr)[match(te_now$game_id, wx$game_id)], error = function(e) { message("rain: ", conditionMessage(e)); rep(NA_real_, nrow(te_now)) })
+  rpt <- rain_points(s, te_now$indoor, rch)
+  now  <- score(b, te_now, rpt)
   # what drives each team's projection (vs an average team this week, Vegas excluded)
   dr <- drivers(te_now, function(t) blend_pred(b$main, t, b$SC, b$specs, b$final_models), dst_groups(setdiff(names(b$te), c("game_id", "team", "opp", "gameday"))),
                 always = c("Defensive availability", "Opp. OL availability"))     # shown whenever they cross the threshold
   now$why <- dr$text[match(now$team, te_now$team)]
+  ri <- match(now$team, te_now$team); rn <- rpt[ri]; now$why <- ifelse(abs(rn) >= 0.05, paste0(ifelse(is.na(now$why) | !nzchar(now$why), "", paste0(now$why, "\n")), sprintf("%+.2f rain (%.0f%% chance at kickoff)", rn, 100 * rch[ri])), now$why)
+  if (any(abs(rpt) >= 0.05)) message("rain: ", s, " ", paste(sprintf("%s %+.2f", te_now$team[abs(rpt) >= 0.05], rpt[abs(rpt) >= 0.05]), collapse = ", "))
   if (!is.null(av) && !is.null(av$note)) { nt <- av$note$note[match(now$team, av$note$team)]
     now$why <- ifelse(!is.na(nt) & nzchar(nt), paste0(coalesce(now$why, ""), "\n", nt), now$why) }
   info <- bind_rows(lines %>% transmute(team = home, ko, line_time, n_books, locked, src), lines %>% transmute(team = away, ko, line_time, n_books, locked, src))
   parts$pred <- parts$pred %>% select(-any_of(c(dyn_cols, names(base)[-1], names(info)[-1], "rank"))) %>%
     left_join(now, by = "team") %>% left_join(base, by = "team") %>% left_join(info, by = "team") %>%
-    left_join(wx %>% select(game_id, wx_temp = temp, wx_wind = wind, wx_gust = gust, wx_precip_prob = precip_prob, wx_precip_in = precip_in, wx_precip_max = precip_max), by = "game_id") %>%
+    left_join(wx %>% select(game_id, wx_temp = temp, wx_wind = wind, wx_gust = gust, wx_precip_prob = precip_prob, wx_precip_in = precip_in, wx_precip_max = precip_max, wx_obs = obs_wx, wx_obs_at = obs_at), by = "game_id") %>%
     arrange(desc(proj)) %>% mutate(rank = row_number(), .before = 1)
   if (!is.null(starters)) {                                 # opponent QB shown on the page + hover text
     pq <- starters[match(parts$pred$opp, starters$team), ]

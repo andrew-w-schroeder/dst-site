@@ -72,7 +72,7 @@ rain_lab <- if ("wx_precip_prob" %in% names(pred)) ifelse(pred$indoor == 1 | is.
 # * = no forecast yet: the model uses the outdoor median wind
 wx_html <- ifelse(pred$indoor == 1, "indoor", ifelse(pred$wind_known %in% 1,
   wx_label(rep(0, nrow(pred)), if ("temp" %in% names(pred)) pred$temp else NA, pred$wind, if ("wx_gust" %in% names(pred)) pred$wx_gust else NA,
-           if ("wx_precip_prob" %in% names(pred)) pred$wx_precip_prob else NA, rain_max, html = TRUE), paste0(round(pred$wind), " mph*")))
+           if ("wx_precip_prob" %in% names(pred)) pred$wx_precip_prob else NA, rain_max, html = TRUE, obs = if ("wx_obs" %in% names(pred)) pred$wx_obs else NA, obs_at = if ("wx_obs_at" %in% names(pred)) pred$wx_obs_at else NA), paste0(round(pred$wind), " mph*")))
 # weather highlights: wind / gust > 15 mph light red, > 25 dark red; likely (50%+) moderate rain light red, heavy dark red
 wind_c <- ifelse(pred$indoor == 1, "", wind_cls(pred$wind))
 gust_c <- if ("wx_gust" %in% names(pred)) ifelse(pred$indoor == 1, "", wind_cls(pred$wx_gust)) else rep("", nrow(pred))
@@ -129,7 +129,7 @@ sys_table <- function(sy) {
 }
 tip[c("ESPN rk", "Sleeper rk")] <- RANKCOL_TIP
 tip["ECR"] <- ECR_TIP
-tip["Weather"] <- "Open-Meteo forecast. Temperature and sustained wind: mean over kickoff + 2 h; gust (g): max. Rain: chance (max hourly) and intensity (peak hourly rate: light < 0.10 in/h, moderate 0.10–0.30, heavy > 0.30) from 1 h before to 3 h after kickoff. Highlighted: wind or gust over 15 mph (light red) / 25 mph (dark red); likely (50%+) moderate rain (light red) / heavy rain (dark red). * = no forecast yet: the model uses the outdoor median wind. The model uses sustained wind and temperature; gusts and rain are display only."
+tip["Weather"] <- "Open-Meteo forecast. Temperature and sustained wind: mean over kickoff + 2 h; gust (g): max. Rain: chance (max hourly) and intensity (peak hourly rate: light < 0.10 in/h, moderate 0.10–0.30, heavy > 0.30) from 1 h before to 3 h after kickoff. Highlighted: wind or gust over 15 mph (light red) / 25 mph (dark red); likely (50%+) moderate rain (light red) / heavy rain (dark red). * = no forecast yet: the model uses the outdoor median wind. The model uses sustained wind and temperature; gusts and rain are display only. Within about 3 hours of kickoff, raining / dry is the latest report from the nearest airport, not a forecast."
 tip["Vegas rk"] <- "rank and projection of the Vegas-only baseline (a regression on the betting lines alone: implied points, spread, total, home), with the same lines as our projection. Shaded as for ESPN / Sleeper rk"
 tip["FG% OE"] <- paste0("FG% over expected: decayed field-goal makes above the league's expected make rate for each kick's distance, roof and weather, per attempt (recent seasons count more), shrunk toward 0 for kickers with few attempts. +2% = makes 2 more of every 100 kicks than an average kicker would in the same spots.",
   if ("k_fgoe_ver" %in% names(pred)) paste0(" Version shown: ", c(kicker_fgoe = "original", kicker_fgoe2 = "v2 (recency-weighted league baseline, wind bands, rain, snow)", kicker_fgoe2r = "v2 with faster decay")[pred$k_fgoe_ver[1]], " — the one the model uses.") else "")
