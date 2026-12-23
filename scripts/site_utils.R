@@ -68,9 +68,12 @@ read_wx_hist <- function(file) {
 ## (METAR; National Weather Service, else aviationweather.gov; free, no key), so the page can say "raining now". Retractable and foreign venues
 ## without an entry are skipped. Any failure leaves the forecast alone.
 OBS_HOURS <- 3.5
-WX_STATION <- c(GNB00 = "KGRB", BUF00 = "KBUF", CLE00 = "KBKL", IND00 = "KIND", JAX00 = "KCRG", MIA00 = "KOPF", NYC01 = "KTEB", PIT00 = "KAGC", WAS00 = "KDCA",
-                SFO01 = "KSJC", TAM00 = "KTPA", DAL00 = "KDFW", DEN00 = "KAPA", CHI98 = "KMDW", KAN00 = "KMKC", BAL00 = "KDMH", CAR00 = "KCLT", CIN00 = "KLUK",
-                NAS00 = "KBNA", BOS00 = "KOWD", PHI00 = "KPHL", SEA00 = "KBFI", PHO00 = "KPHX", HOU00 = "KHOU")
+## closest first (Andrew 2026-12-23: some stadiums are far from an airport); the next one is read when a station has no usable report
+WX_STATION <- list(GNB00 = "KGRB", BUF00 = "KBUF", CLE00 = c("KBKL", "KCLE"), IND00 = c("KIND", "KEYE"), JAX00 = c("KNIP", "KCRG", "KJAX"), MIA00 = c("KHWO", "KOPF", "KMIA"),
+                   NYC01 = c("KTEB", "KEWR", "KLGA"), PIT00 = c("KAGC", "KPIT"), WAS00 = c("KCGS", "KADW", "KDCA"), SFO01 = c("KSJC", "KNUQ"), TAM00 = c("KTPA", "KTPF"),
+                   DAL00 = c("KGPM", "KGKY", "KDFW"), DEN00 = c("KBJC", "KBKF", "KAPA", "KDEN"), CHI98 = c("KMDW", "KORD"), KAN00 = c("KMKC", "KLXT"), BAL00 = c("KDMH", "KBWI"),
+                   CAR00 = "KCLT", CIN00 = c("KLUK", "KCVG"), NAS00 = c("KBNA", "KJWN"), BOS00 = c("KOWD", "KSFZ"), PHI00 = "KPHL", SEA00 = c("KBFI", "KSEA"),
+                   PHO00 = c("KGEU", "KLUF", "KPHX"), HOU00 = "KHOU")
 # "KPHL 250054Z 09012G20KT 3SM -RA BR ..." -> "light rain"; "none" when nothing falls at the station; NA = unreadable
 metar_wx <- function(raw) vapply(raw, function(x) {
   if (is.na(x) || !nzchar(x)) return(NA_character_)
@@ -81,9 +84,10 @@ metar_wx <- function(raw) vapply(raw, function(x) {
   paste0(if (any(startsWith(w, "+"))) "heavy " else if (all(startsWith(w, "-") | grepl("^DZ$", w))) "light " else "", k) }, "", USE.NAMES = FALSE)
 wx_get <- function(url) { h <- curl::new_handle(useragent = "dst-site weather check (github.com/andrew-w-schroeder/dst-site)", timeout = 15, followlocation = TRUE)
   r <- curl::curl_fetch_memory(url, h); if (r$status_code != 200) stop("HTTP ", r$status_code); jsonlite::fromJSON(rawToChar(r$content)) }
-wx_observe <- function(stn, now) {                 # latest report no older than 80 minutes: list(wx, at) or NULL
+wx_observe1 <- function(stn, now) {                # latest report no older than 80 minutes: list(wx, at) or NULL
   pick <- function(raw, t, txt = NULL) { w <- metar_wx(raw)
     if (!is.null(txt)) { tx <- tolower(txt); f <- ifelse(is.na(tx) | !nzchar(tx), NA, ifelse(grepl("rain|drizzle|shower|thunder", tx) & !grepl("vicinity", tx), "rain", ifelse(grepl("snow", tx), "snow", "none"))); w <- ifelse(is.na(w), f, w) }
+    w[w %in% "none" & !grepl("\\bAO2", raw)] <- NA                                  # "dry" only from stations with a rain sensor (AO2); small airports may have none
     ok <- which(!is.na(w) & !is.na(t) & t <= now + 600 & t >= now - 80 * 60); if (!length(ok)) return(NULL); i <- ok[which.max(t[ok])]; list(wx = w[i], at = iso_utc(t[i])) }
   a <- tryCatch({ p <- wx_get(sprintf("https://api.weather.gov/stations/%s/observations?limit=6", stn))$features$properties; pick(as.character(p$rawMessage), utc_time(substr(p$timestamp, 1, 19)), as.character(p$textDescription)) }, error = function(e) NULL)
   if (!is.null(a)) return(a)
@@ -102,6 +106,8 @@ rain_chance <- function(precip_in, obs_wx = NA, obs_at = NA, kickoff = as.POSIXc
   p <- ifelse(is.na(precip_in), NA_real_, ifelse(precip_in < 0.005, 0.02, stats::plogis(-0.84 + 2.16 * sqrt(pmax(precip_in, 0)))))
   near <- as.numeric(difftime(kickoff, utc_time(as.character(obs_at)), units = "mins")); ifelse(grepl("rain", obs_wx) & !is.na(near) & near <= 90, 1, p) }
 rain_points <- function(system, indoor, chance) { b <- unname(RAIN_DST[system]); if (is.na(b)) b <- 0; ifelse(indoor %in% 0 & !is.na(chance), b * (chance - RAIN_BASE), 0) }
+
+wx_observe <- function(stns, now) { for (z in stns) { o <- wx_observe1(z, now); if (!is.null(o)) return(c(o, stn = z)) }; NULL }
 
 # fetch forecasts for games not yet started (skips games pulled < min_gap minutes ago, so D/ST and
 # kickers share one fetch per run); returns the history
@@ -126,7 +132,7 @@ wx_update <- function(file, games, now, min_gap = 30, skip = nzchar(Sys.getenv("
   if (nrow(new)) { new$obs_wx <- NA_character_; new$obs_at <- NA_character_; g <- todo[match(new$game_id, todo$game_id), ]
     for (i in which(as.numeric(difftime(g$kickoff, now, units = "hours")) <= OBS_HOURS & g$stadium_id %in% names(WX_STATION))) {
       o <- tryCatch(wx_observe(WX_STATION[[g$stadium_id[i]]], now), error = function(e) NULL)
-      if (is.null(o)) message("weather: no station report for ", new$game_id[i]) else { new$obs_wx[i] <- o$wx; new$obs_at[i] <- o$at; message("weather: ", new$game_id[i], " at ", WX_STATION[[g$stadium_id[i]]], ": ", o$wx) } } }
+      if (is.null(o)) message("weather: no station report for ", new$game_id[i]) else { new$obs_wx[i] <- o$wx; new$obs_at[i] <- o$at; message("weather: ", new$game_id[i], " at ", o$stn, ": ", o$wx) } } }
   if (nrow(new)) { hist <- dplyr::bind_rows(hist, new); dir.create(dirname(file), recursive = TRUE, showWarnings = FALSE)
                    utils::write.csv(hist, file, row.names = FALSE); message("weather: ", nrow(new), " forecasts from Open-Meteo") }
   else if (nrow(todo)) message("weather: no new forecasts (fetch failed) — using stored values")
