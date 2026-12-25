@@ -35,6 +35,12 @@ MAX_RECIPE <- list(k = 3, bb = TRUE, floor = 49900, aim = "ceil", fade = 0, sd =
 ## 1/3 light ownership fade) ranked by ceiling, then the rest high floor again; every lineup >= 3 players different, no caps.
 ## In sample: 55.8 cashes of 150 a week (base 39.9), capped ROI +11.5% (base -7.7%), top 0.1% in 15 of 58 weeks.
 MILLY150 <- list(n = 150, core_first = 0.6, max_share = 0.25, min_diff = 3, core_draws = 1200, draws = 450, light_share = 1 / 3, light_fade = 0.3)
+## Millionaire 150, TOP FINISHES (test; Andrew 2026-12-24: "two different 150 models"; 91z back-test on 58 real Millionaires, build "cover150"):
+## the 150 are chosen TOGETHER on simulated weeks. u = how close a lineup comes to that week's top-0.01% score (1 = there, 0.5 = at the
+## top-0.1% score); each pick is the lineup that adds the most to the expected u of the set's BEST lineup, >= 3 players different.
+## 91z: closer to the real top-0.01% score than MILLY150 on average (u .413 vs .368, t 1.4: not proven), top 0.1% in 16 of 58 slates vs 15,
+## 27% of entries paid vs 37%. Candidate mix, simulation sizes and the rule are 91z's.
+TOP150 <- list(n = 150, S = 6000, F = 20000, seed = 2026, n_ceil = 3500, n_max = 600, n_maxl = 300, n_qb2 = 300, n_fade = 400, n_core = 200, light_fade = 0.3)
 OPT <- list(S = 10000, F = 20000, cash_q = 0.55, gcash_q = 0.76, top_q = 0.99, n_gpp_cand = 2500, n_cash_cand = 300, n_lineups = 10, floor_n = 20,
             gpp_n = 20, gpp_top = 1e-4, contest_n = 277447, min_diff = 3, max_expo_frac = 0.5, smooth = 2.5,
             field_stack = 0.60, cap = 50000, field_min_sal = 48500, seed = 7)
@@ -197,6 +203,43 @@ pick_gpp <- function(h, Lc, n, min_diff, max_expo, dup = rep(0, nrow(h))) { keep
     tb <- table(c(as.integer(unlist(lapply(keep, \(j) Lc[j, ])))))
     expo <- setNames(as.integer(tb), names(tb)) }
   keep }
+
+## top-finish portfolio (91z): exact greedy with lazy evaluation (a candidate's gain can only shrink as the set grows).
+## U: simulated weeks x candidates (u of each lineup in each week); Inc: candidates x players (0 / 1)
+cover_pick <- function(U, Inc, k, max_overlap = 6) {
+  nL <- ncol(U); cur <- numeric(nrow(U)); maxov <- numeric(nL); gain <- colMeans(U); stamp <- integer(nL); keep <- integer()
+  for (r in seq_len(k)) {
+    repeat { j <- which.max(gain); if (gain[j] < 0 || stamp[j] == r) break
+      gain[j] <- mean(pmax(U[, j] - cur, 0)); stamp[j] <- r }
+    if (gain[j] < 0) break
+    keep <- c(keep, j); cur <- pmax(cur, U[, j]); maxov <- pmax(maxov, drop(Inc %*% Inc[j, ])); gain[maxov > max_overlap] <- -1 }
+  keep }
+## the 150 lineups (rows of sorted indices into P). have_*: lineups dfs_optimize already built, reused to save time
+top150_build <- function(P, Q, cor, have_ceil, have_max, have_core, cap = 50000, tp = TOP150, say = message) {
+  t0 <- Sys.time(); if (exists(".Random.seed", globalenv())) { rs <- get(".Random.seed", globalenv()); on.exit(assign(".Random.seed", rs, globalenv()), add = TRUE) }
+  set.seed(tp$seed + 1)
+  P$own <- pmax(coalesce(P$own_milly %||% P$own, P$own, 0), 0.0005)            # this contest's ownership (candidates and field), as 91z
+  q90 <- Q[, which.min(abs(OPT_U - 0.9))]; base <- lp_base(P, cap); nvd <- lp_no_vs_dst(P); flc <- list(A = list(P$salary), dir = ">=", rhs = 49900)
+  cands <- c(have_ceil, have_max, head(have_core, tp$n_core)); add <- function(l) if (!is.null(l)) cands[[length(cands) + 1]] <<- l; n <- nrow(P)
+  for (it in seq_len(max(0, tp$n_ceil - length(have_ceil)))) { st <- STACKS[[sample(length(STACKS), 1)]]; ex <- lp_join(lp_stack(P, st), nvd); if (runif(1) < 0.3) ex <- lp_join(ex, flc)
+    add(lp_solve_lineup(P$dk_proj * exp(rnorm(n, 0, sample(c(0.08, 0.15, 0.25, 0.40), 1))) * (if (runif(1) < 0.25) (1 - P$own)^runif(1, 0.05, 0.5) else 1), base, ex)) }
+  exm <- lp_join(lp_stack(P, list(k = MAX_RECIPE$k, bb = MAX_RECIPE$bb, rbd = FALSE)), nvd, flc)
+  for (it in seq_len(max(0, tp$n_max + tp$n_maxl - length(have_max)))) add(lp_solve_lineup(q90 * exp(rnorm(n, 0, MAX_RECIPE$sd)) * (if (it %% 3 == 0) (1 - P$own)^tp$light_fade else 1), base, exm))
+  ex2 <- lp_join(lp_stack(P, STACKS$qb2), nvd, flc)
+  for (it in seq_len(tp$n_qb2)) add(lp_solve_lineup(P$dk_proj * exp(rnorm(n, 0, 0.25)) * (1 - P$own)^0.3, base, ex2))
+  for (it in seq_len(tp$n_fade)) add(lp_solve_lineup(P$dk_proj * exp(rnorm(n, 0, 0.2)) * (1 - P$own)^runif(1, 0.7, 1.3), base, lp_join(lp_stack(P, STACKS[[sample(c("qb1", "qb2"), 1)]]), nvd)))
+  L <- do.call(rbind, lapply(cands, sort)); L <- L[!duplicated(L) & apply(L, 1, \(l) length(unique(P$game_id[l])) >= 2), , drop = FALSE]; nL <- nrow(L)
+  X <- sim_outcomes(P, Q, cor, tp$S, tp$seed)                                   # its own simulated weeks: the page's odds come from others
+  FL <- sim_field(P, tp$F, OPT, seed = tp$seed, say = function(...) invisible(NULL)); nF <- nrow(FL); kk <- nF + 1 - c(max(1, floor(nF * 1e-4)), max(1, floor(nF * 1e-3)))
+  bar <- matrix(NA_real_, tp$S, 2)
+  for (ch in split(seq_len(tp$S), ceiling(seq_len(tp$S) / 500))) bar[ch, ] <- t(apply(lineup_scores(FL, X[, ch, drop = FALSE]), 2, \(v) sort(v, partial = sort(kk))[kk]))
+  g <- pmax(bar[, 1] - bar[, 2], 1); U <- matrix(0, tp$S, nL)
+  for (b in split(seq_len(nL), ceiling(seq_len(nL) / 500))) U[, b] <- 2^(-pmax(bar[, 1] - t(lineup_scores(L[b, , drop = FALSE], X)), 0) / g)
+  Inc <- matrix(0, nL, n); Inc[cbind(rep(seq_len(nL), 9), c(L))] <- 1
+  k <- cover_pick(U, Inc, tp$n)
+  say(sprintf("opt: %d top-finish Millionaire lineups chosen together from %d candidates (%.0f s)", length(k), nL, as.numeric(difftime(Sys.time(), t0, units = "secs"))))
+  L[k, , drop = FALSE]
+}
 
 ## ---- 4b. Rules and traits (Andrew 2026-10-29; 91c_dfs_traits.R fits the trait model on the same traits) ----
 ## no player facing our own D/ST: x_dst + x_p <= 1 for every skill player p on the team our D/ST plays
@@ -387,13 +430,26 @@ dfs_optimize <- function(rows, S_spec, dst_unc, env_tab, opt = OPT, say = messag
                  exp_elite = sum(p_elite[k]), mean_own = mean(P$own[c(Lc[k, ])]), field_mean_own = sum(P$own^2) / sum(P$own))
   port <- port_of(kg); port_max <- if (length(km)) port_of(km) else NULL; port_milly <- if (length(kml)) port_of(kml) else NULL
   n_cash <- if (length(kc)) mean(colSums(hcash[kc, , drop = FALSE])) else NA
+  ## Millionaire 150, top finishes (TOP150): last, on its own seeds, and a failure here leaves every other tab as it is
+  kt <- integer(); port_top <- NULL; top_n_cash <- NA
+  if (isTRUE(opt$top150 %||% TRUE)) tryCatch({
+    Lt <- top150_build(P, Q, S_spec$cor, lapply(which(typ == "ceiling"), \(k) Lc[k, ]), if (length(ml)) c(mx, dr) else mx, if (length(ml)) core else hf, cap = opt$cap, say = say)
+    if (nrow(Lt)) { k0 <- nC + seq_len(nrow(Lt)); pc <- pg <- pt1 <- p01 <- pe <- ms <- numeric(nrow(Lt)); ng <- 0; s90 <- list()
+      for (ch in split(seq_len(opt$S), ceiling(seq_len(opt$S) / 1000))) { SC <- lineup_scores(Lt, X[, ch, drop = FALSE]); h <- \(l) sweep(SC, 2, lines[ch, l], ">")
+        hg <- h("gcash"); ng <- ng + sum(hg); pg <- pg + rowSums(hg); pc <- pc + rowSums(h("cash")); pt1 <- pt1 + rowSums(h("top")); p01 <- p01 + rowSums(h("top01")); pe <- pe + rowSums(h("elite")); ms <- ms + rowSums(SC) }
+      ## appended after the other candidates, whose places stay the same
+      Lc <- rbind(Lc, Lt); p_cash <- c(p_cash, pc / opt$S); p_gcash <- c(p_gcash, pg / opt$S); p_top <- c(p_top, pt1 / opt$S); p_top01 <- c(p_top01, p01 / opt$S); p_elite <- c(p_elite, pe / opt$S)
+      mean_sc <- c(mean_sc, ms / opt$S); q90_sc <- c(q90_sc, apply(lineup_scores(Lt, X[, seq_len(min(opt$S, 4000)), drop = FALSE]), 1, quantile, 0.9, names = FALSE))
+      dup <- c(dup, tabulate(match(fkey, apply(Lt, 1, paste, collapse = "-")), nrow(Lt)) / nF * opt$contest_n); rel <- c(rel, rep(NA_real_, nrow(Lt)))
+      lab <- c(lab, vapply(seq_len(nrow(Lt)), \(k) stack_label(Lt[k, ], P), "")); port_top <- port_of(k0); top_n_cash <- ng / opt$S; kt <- k0 } },
+    error = function(e) { message("opt: top-finish Millionaire lineups failed (", conditionMessage(e), "): that tab has none this time"); kt <<- integer() })
   ## stack exploration: every tournament candidate's odds by the stack it ended up with
-  stx <- tibble(stack = lab, p_top = p_top, p_elite = p_elite, p_cash = p_cash) |> group_by(stack) |>
+  stx <- tibble(stack = lab, p_top = p_top, p_elite = p_elite, p_cash = p_cash)[seq_len(nC), ] |> group_by(stack) |>
     summarise(n = n(), best_elite = max(p_elite), mean_elite10 = mean(sort(p_elite, decreasing = TRUE)[1:min(10, n())]),
               best_top = max(p_top), best_cash = max(p_cash), .groups = "drop") |> arrange(desc(mean_elite10))
   say(sprintf("opt: done in %.0f s; tournament P(any of %d in the top %s%%) %.1f%% (top 0.1%%: %.1f%%, top 1%%: %.1f%%); double-up expected cashes %.1f of %d",
               el(), length(kg), format(100 * opt$gpp_top), 100 * port$any_elite, 100 * port$any_top01, 100 * port$any_top, n_cash, length(kc)))
-  list(cash = mk(kc, "cash"), floor = mk(kf, "floor"), gpp = mk(kg, "gpp"), max = mk(km, "max"), milly = mk(kml, "milly"), any_top = port$any_top, port = port, port_max = port_max,
+  list(cash = mk(kc, "cash"), floor = mk(kf, "floor"), gpp = mk(kg, "gpp"), max = mk(km, "max"), milly = mk(kml, "milly"), milly_top = mk(kt, "milly_top"), port_milly_top = port_top, milly_top_n_cash = top_n_cash, milly_top_recipe = TOP150, any_top = port$any_top, port = port, port_max = port_max,
        port_milly = port_milly, milly_n_cash = if (length(kml)) mean(colSums(hgcash[kml, , drop = FALSE])) else NA, milly_recipe = MILLY150,
        max_n_cash = if (length(km)) mean(colSums(hgcash[km, , drop = FALSE])) else NA, max_recipe = MAX_RECIPE, n_cash = n_cash, stacks = stx,
        ranker = if (!is.null(trait_model)) "trait" else "sim",

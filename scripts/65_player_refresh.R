@@ -333,6 +333,29 @@ if (nrow(cur)) {
                     paste(names(table(cur$inj_badge[cur$include & nzchar(coalesce(cur$inj_badge, ""))])), table(cur$inj_badge[cur$include & nzchar(coalesce(cur$inj_badge, ""))]), collapse = ", ")))
   }
 }
+## ---- 4b-2. Will he play? (Andrew 2026-12-24; ext_player_utils.R) AVAIL: "out" = left out of the page, DFS and every lineup; "check" = still
+##            used, listed on the lineup pages. 96 / 97s read AVAIL from their re-run of this script. ----
+AVAIL <- tibble(game_id = character(), gsis_id = character(), player_name = character(), pos = character(), team = character(), kind = character(), why = character())
+if (nrow(cur)) tryCatch({
+  for (c in c("inj_status", "inj_badge", "inj_detail")) if (!c %in% names(cur)) cur[[c]] <- NA_character_
+  if (!"inj_out" %in% names(cur)) cur$inj_out <- NA
+  shown <- cur$include %in% TRUE; why <- rep(NA_character_, nrow(cur))
+  bd <- books_dropped(live)
+  if (nrow(bd)) { mp <- match_players(bd |> distinct(game_id, player), games |> select(game_id, season, week, home_team, away_team), B$roster) |> filter(!is.na(gsis_id))
+    bd <- bd |> inner_join(mp |> select(game_id, player, gsis_id), by = c("game_id", "player")); j <- match(paste(cur$game_id, cur$gsis_id), paste(bd$game_id, bd$gsis_id))
+    why <- ifelse(is.na(j), why, sprintf("only %d of the %d sportsbooks that had his props still list%s him", bd$nb[j], bd$prev[j], ifelse(bd$nb[j] == 1, "s", ""))) }
+  ov <- out_override(file.path(PROJ_DIR, "data/players/out_override.csv"), SEASON, WEEK)
+  if (!is.null(ov)) { k <- name_key(cur$player_name); j <- vapply(seq_along(k), \(i) which(ov$key == k[i] & (is.na(ov$team) | !nzchar(ov$team) | ov$team == cur$team[i]))[1], 1L)
+    why <- ifelse(is.na(j), why, paste0("ruled out by hand", ifelse(nzchar(coalesce(ov$note[j], "")), paste0(": ", ov$note[j]), "")))
+    if (any(!ov$key %in% k)) message("players: out_override.csv: no projected player matches ", paste(ov$key[!ov$key %in% k], collapse = ", ")) }
+  i <- which(!is.na(why))
+  if (length(i)) { cur$inj_status[i] <- "Out"; cur$inj_out[i] <- TRUE; cur$inj_badge[i] <- "O"; cur$inj_detail[i] <- why[i]; cur$include[i] <- FALSE
+    AVAIL <- bind_rows(AVAIL, cur[i, ][shown[i], ] |> transmute(game_id, gsis_id, player_name, pos, team, kind = "out", why = why[i][shown[i]])) }
+  cc <- cur |> filter(include %in% TRUE); ck <- avail_checks(cc, B$roster, WEEK, XP_CSV)
+  if (!is.null(ck)) AVAIL <- bind_rows(AVAIL, cc |> select(game_id, gsis_id, player_name, pos, team) |> inner_join(ck, by = "gsis_id") |> mutate(kind = "check"))
+  for (z in which(AVAIL$kind == "out")) message("players: LEFT OUT: ", AVAIL$player_name[z], " (", AVAIL$team[z], "): ", AVAIL$why[z])
+  message(sprintf("players: availability: %d left out, %d to double-check", sum(AVAIL$kind == "out"), sum(AVAIL$kind == "check")))
+}, error = function(e) message("players: availability check FAILED: ", conditionMessage(e)))
 if (nrow(cur)) {
   xa <- tryCatch(xp_attach(XP_CSV, cur |> distinct(gsis_id, player_name, pos, team), gl |> distinct(team, ko)),
                  error = function(e) { message("players: ESPN / Sleeper / ECR attach — ", conditionMessage(e)); NULL })

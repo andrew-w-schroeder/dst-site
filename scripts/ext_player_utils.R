@@ -25,7 +25,7 @@ xp_append <- function(x, file) {
       utils::write.table(old[XP_COLS], file, sep = ",", row.names = FALSE, qmethod = "double") } }
   utils::write.table(x[XP_COLS], file, sep = ",", row.names = FALSE, col.names = !file.exists(file), append = file.exists(file), qmethod = "double")
 }
-XP_KEEP <- c(QB = 40, RB = 80, WR = 110, TE = 50)               # keep each source's top N per position
+XP_KEEP <- c(QB = 50, RB = 120, WR = 170, TE = 100)               # keep each source's top N per position
 xp_get <- function(url, headers = NULL, mock = NULL) {
   md <- Sys.getenv("EXT_MOCK_DIR")
   if (nzchar(md)) { f <- file.path(md, mock); return(if (file.exists(f)) paste(readLines(f, warn = FALSE), collapse = "\n") else NULL) }
@@ -250,6 +250,41 @@ xp_attach <- function(file, players, team_ko) {
 # snapshot to data/players/injury_<season>_wk<ww>.csv; each player keeps his last status before kickoff (a game
 # with no pre-kickoff snapshot, e.g. a week published late, uses the official report only).
 # ==============================================================================
+## ---- Will he play? (Andrew 2026-12-24, HOU @ PHI: Jawhar Jordan, a practice-squad RB who wasn't called up, was in 43 of 170 entries) ----
+## Such a player is on no injury report and no inactives list. The sportsbooks knew: his props went from 8 books to 1 by 4:44 pm and were gone at
+## 6:51 pm, but one book's old lines came back at 7:37 pm and the page used them.
+## books_dropped(): LEFT OUT when, in the game's newest pull before kickoff and within 48 h of it, 2 or fewer books still list a player whom 5+
+## listed before, while the game's other players still have 5+ (median). 2026 weeks 3-15: 33 players flagged, none of them played.
+books_dropped <- function(live) {
+  if (is.null(live) || !nrow(live)) return(tibble::tibble(game_id = character(), player = character(), nb = integer(), prev = integer()))
+  g <- live |> dplyr::group_by(game_id, player, t, ko) |> dplyr::summarise(nb = max(n_books, na.rm = TRUE), core = any(market != "player_anytime_td"), .groups = "drop") |>
+    dplyr::filter(is.finite(nb)) |> dplyr::group_by(game_id) |> dplyr::mutate(tl = max(t)) |> dplyr::ungroup()
+  new <- g |> dplyr::filter(t == tl) |> dplyr::group_by(game_id) |> dplyr::mutate(med = stats::median(nb[core])) |> dplyr::ungroup()
+  old <- g |> dplyr::filter(t < tl) |> dplyr::group_by(game_id, player) |> dplyr::summarise(prev = max(nb), pcore = any(core), .groups = "drop")
+  new |> dplyr::inner_join(old, by = c("game_id", "player")) |>
+    dplyr::filter(nb <= 2, prev >= 5, med >= 5, core | pcore, as.numeric(difftime(ko, tl, units = "hours")) <= 48) |> dplyr::select(game_id, player, nb, prev)
+}
+## players Andrew rules out by hand: data/players/out_override.csv (season, week, player, team, note), edited on GitHub; then "Run workflow"
+out_override <- function(file, season, week) {
+  if (!file.exists(file)) { dir.create(dirname(file), recursive = TRUE, showWarnings = FALSE); writeLines("season,week,player,team,note", file) }
+  x <- tryCatch(utils::read.csv(file, stringsAsFactors = FALSE, colClasses = "character", strip.white = TRUE), error = function(e) NULL)
+  if (is.null(x) || !all(c("season", "week", "player") %in% names(x)) || !nrow(x)) return(NULL)
+  for (c in c("team", "note")) if (!c %in% names(x)) x[[c]] <- ""
+  x <- x[suppressWarnings(as.integer(x$season)) %in% season & suppressWarnings(as.integer(x$week)) %in% week & nzchar(x$player), ]
+  if (nrow(x)) tibble::tibble(key = name_key(x$player), team = xp_team(toupper(x$team)), note = x$note) else NULL
+}
+## to double-check (shown, still used): on the practice squad in this week's roster file; Questionable; Sleeper dropped his projection
+avail_checks <- function(cur, roster, week, xp_file) {
+  out <- list(); add <- function(i, why) if (length(i)) out[[length(out) + 1]] <<- tibble::tibble(gsis_id = cur$gsis_id[i], why = why)
+  if (!is.null(roster) && "status" %in% names(roster)) { r <- roster[roster$gsis_id %in% cur$gsis_id, ]
+    for (id in unique(r$gsis_id[r$status %in% "DEV" & r$week == week])) { up <- sort(unique(r$week[r$gsis_id == id & r$status %in% "ACT" & r$week < week]))
+      add(which(cur$gsis_id == id), paste0("on the practice squad when this week's rosters were loaded", if (length(up)) sprintf(" (was active in week%s %s)", if (length(up) > 1) "s" else "", paste(up, collapse = ", ")) else "", ": plays only if called up or signed")) } }
+  if ("inj_status" %in% names(cur)) add(which(cur$inj_status %in% "Questionable"), "listed as questionable")
+  if (file.exists(xp_file)) { x <- utils::read.csv(xp_file, stringsAsFactors = FALSE); x <- x[x$source == "Sleeper", ]; x$t <- as.POSIXct(sub("Z$", "", x$pulled_at), format = "%Y-%m-%dT%H:%M:%S", tz = "UTC"); x$key <- name_key(x$name)
+    ck <- name_key(cur$player_name); for (i in seq_along(ck)) { z <- x[x$t < cur$ko[i], ]; if (!nrow(z)) next; h <- z[z$key == ck[i] & z$pos == cur$pos[i], ]; if (!nrow(h)) next
+      if (max(h$t) < max(z$t) && max(h$pts_ppr, na.rm = TRUE) >= 3 && as.numeric(difftime(cur$ko[i], max(z$t), units = "hours")) <= 48) add(i, "Sleeper has taken down his projection") } }
+  x <- dplyr::bind_rows(out); if (nrow(x)) x |> dplyr::group_by(gsis_id) |> dplyr::summarise(why = paste(unique(why), collapse = "; "), .groups = "drop") else NULL
+}
 INJ_COLS <- c("pulled_at", "source", "gsis_id", "name", "team", "pos", "status", "practice", "injury")
 INJ_HARD <- c("IR", "PUP", "NFI", "Suspended")
 inj_canon <- function(x) {

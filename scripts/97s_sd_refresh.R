@@ -182,7 +182,12 @@ for (i in seq_len(nrow(gm))) {
     up <- tryCatch(dk_parse_sd_csv(up_f), error = function(e) { message("showdown: ", basename(up_f), " — ", conditionMessage(e)); NULL })
     if (!is.null(up) && !setequal(unique(up$team), c(g$home_team, g$away_team))) { message("showdown: ", basename(up_f), " isn't ", lab, " — skipped"); up <- NULL }
     if (!is.null(up) && nrow(up) >= 20) {
-      sal <- up |> select(-game) |> mutate(pulled_at = isoz(file.mtime(up_f))); write.csv(sal, sal_f, row.names = FALSE)
+      sal <- up |> select(-game) |> mutate(pulled_at = isoz(file.mtime(up_f)))
+      ## a DK export has no injury flags: take stat-api's when it answers (Andrew 2026-12-24)
+      fl <- tryCatch(pull_sal(g), error = function(e) NULL)
+      if (!is.null(fl) && nrow(fl) >= 20) { sal$injury_status <- coalesce(fl$injury_status[match(paste(own_key(sal$name), sal$team), paste(own_key(fl$name), fl$team))], "")
+        message(sprintf("showdown: %s injury flags from stat-api for %d of %d rows", lab, sum(nzchar(sal$injury_status)), nrow(sal))) }
+      write.csv(sal, sal_f, row.names = FALSE)
       message(sprintf("showdown: %s salaries from the uploaded DK export (%d rows)", lab, nrow(sal)))
     } else up <- NULL }
   if (!started && is.null(up)) { new <- tryCatch(pull_sal(g), error = function(e) { message("showdown: salary pull — ", conditionMessage(e)); NULL })
@@ -231,7 +236,8 @@ for (i in seq_len(nrow(gm))) {
   Lr <- if (length(rk$main)) lu_tbl(rk$main, d, TRUE) else NULL; Lrp <- if (length(rk$pure)) lu_tbl(rk$pure, d, TRUE) else NULL
   LU <- list(game_id = g$game_id, label = lab, ko = g$ko, built = NOW, lineups = L, lineups_cpt = Lc, cpt_thr = CPT_THR, cpt_forced = d$name[sk_i],
              lineups_mix = Lm, mix_variant = MIX$variant, lineups_mixall = Lma, mixall_forced = attr(bma, "forced"), lineups_mixall150 = Lma150, mixall150_forced = attr(bma150, "forced"),
-             lineups_rank150 = Lr, lineups_rank150p = Lrp, rank_built = RANK$built, pool = pool, frozen = FALSE)
+             lineups_rank150 = Lr, lineups_rank150p = Lrp, rank_built = RANK$built, pool = pool, frozen = FALSE,
+             avail = if (exists("AVAIL") && !is.null(AVAIL)) AVAIL |> filter(game_id == g$game_id) else NULL)
   saveRDS(LU, lu_f); n_built <- n_built + 1L
   write.csv(pool |> transmute(game_id = g$game_id, refreshed = isoz(NOW), name, pos, team, salary, cpt_salary, proj = round(proj, 3), src, injury_status, dk_id = export_id, cpt_id),
             file.path(SD_LIVE, sprintf("sd_proj_%s.csv", g$game_id)), row.names = FALSE)
@@ -289,7 +295,8 @@ sec_html <- vapply(SEC, \(s) {
                    ifelse(pl$cpt > 0, as.character(pl$cpt), ""), ifelse(pl$flex > 0, as.character(pl$flex), ""),
                    ifelse(pl$n > 0, sprintf("%d of %d", pl$n, nl), ""), pl$why), collapse = ""))
   ptab <- ""
-  paste0(h, fc, sprintf("<p class='s'>%s %d lineups. Not reserving? <a href='%s' download>New-lineups CSV (%d lineups)</a> for DK &rarr; Lineups &rarr; Upload Lineups.</p>", when, nl, csv, nl),
+  av <- if (isTRUE(s$LU$frozen) || !exists("avail_box")) "" else avail_box(s$LU$avail, unique(L$name))
+  paste0(h, av, fc, sprintf("<p class='s'>%s %d lineups. Not reserving? <a href='%s' download>New-lineups CSV (%d lineups)</a> for DK &rarr; Lineups &rarr; Upload Lineups.</p>", when, nl, csv, nl),
          if (length(cards)) sprintf("<div class='sdwrap'><div class='sdrow'>%s</div></div>", paste0(cards, collapse = "")) else "", ex_html, ptab) }, "")
 note <- paste0("<p class='s'>For the DK NFL Showdown ", if (MD == "rank150") "$0.50 mini-MAX [150 Entry Max]" else "Play-Action [20 Entry Max]", " of each primetime game and every game with its own kickoff slot (international, holiday and Saturday games)", if (MD == "rank150") ". " else " ($200K–$400K, ~80–120K entries). ",
   "Captain scores 1.5× (salary 1.5×). Projections in DK points: props for skill players (the Players page), the kicker model + salary + DK average for kickers, Vegas-only D/ST. ",

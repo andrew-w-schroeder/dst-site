@@ -21,7 +21,7 @@ STADIUMS_SITE <- tibble::tribble(               # outdoor / retractable venues (
   "MAD01", 40.4531, -3.6883, "SAO00", -23.5453, -46.4742, "DUB00", 53.3607, -6.2512, "BER00", 52.5147, 13.2395)
 utc_time <- function(x) as.POSIXct(sub("Z$", "", x), format = "%Y-%m-%dT%H:%M:%S", tz = "UTC")
 iso_utc  <- function(t) format(t, "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
-WX_COLS  <- c("pulled_at", "game_id", "kickoff", "temp", "wind", "gust", "precip_prob", "precip_in", "precip_max", "obs_wx", "obs_at")   # precip_max added 2026-09-25, obs_* (station report near kickoff) 2026-12-23 (older rows NA)
+WX_COLS  <- c("pulled_at", "game_id", "kickoff", "temp", "wind", "gust", "precip_prob", "precip_in", "precip_max", "obs_wx", "obs_at", "radar", "radar_dbz", "radar_at")   # precip_max added 2026-09-25, obs_* (station report near kickoff) 2026-12-23, radar 2026-12-24 (older rows NA)
 
 # this week's games from the nflverse schedule (roof, stadium, kickoff in UTC)
 week_games <- function(season, week) {
@@ -56,10 +56,10 @@ wx_fetch1 <- function(lat, lon, ko) {          # temp / wind: mean over kickoff 
 
 read_wx_hist <- function(file) {
   if (!file.exists(file)) return(tibble::tibble(pulled_at = character(), game_id = character(), kickoff = character(), temp = numeric(),
-                                                wind = numeric(), gust = numeric(), precip_prob = numeric(), precip_in = numeric(), precip_max = numeric(), obs_wx = character(), obs_at = character()))
+                                                wind = numeric(), gust = numeric(), precip_prob = numeric(), precip_in = numeric(), precip_max = numeric(), obs_wx = character(), obs_at = character(), radar = character(), radar_dbz = numeric(), radar_at = character()))
   h <- tibble::as_tibble(utils::read.csv(file, stringsAsFactors = FALSE, colClasses = c(pulled_at = "character", game_id = "character", kickoff = "character")))
-  for (v in setdiff(WX_COLS, names(h))) h[[v]] <- if (v %in% c("obs_wx", "obs_at")) NA_character_ else NA_real_
-  for (v in c("obs_wx", "obs_at")) h[[v]] <- as.character(h[[v]])                 # an all-empty column is read as logical
+  for (v in setdiff(WX_COLS, names(h))) h[[v]] <- if (v %in% c("obs_wx", "obs_at", "radar", "radar_at")) NA_character_ else NA_real_
+  for (v in c("obs_wx", "obs_at", "radar", "radar_at")) h[[v]] <- as.character(h[[v]])                 # an all-empty column is read as logical
   h[WX_COLS]
 }
 
@@ -101,11 +101,47 @@ RAIN_DST  <- c(espn = 0.441, yahoo = 0.313, ffpc = 0.383)
 RAIN_BASE <- 0.0608
 ## chance of rain at kickoff from the forecast amount (inches, 1 h before to 3 h after kickoff): 39r's curve on 879 games, read off its report
 ## (dry 2%, up to 0.05 in 37%, 0.05-0.15 43%, 0.15-0.24 49%, 0.24+ 63%). Rain at the nearest airport within 90 minutes of kickoff = 100%;
-## a dry report keeps the forecast's chance, since rain can still arrive.
+## a dry report keeps the forecast's chance, since rain can still arrive. Radar (Andrew 2026-12-24): airport AND radar show rain = 100%; the
+## airport alone counts as before when there is no radar reading; if the two disagree, the forecast's chance stays and the page shows both.
 rain_chance <- function(precip_in, obs_wx = NA, obs_at = NA, kickoff = as.POSIXct(NA)) {
   p <- ifelse(is.na(precip_in), NA_real_, ifelse(precip_in < 0.005, 0.02, stats::plogis(-0.84 + 2.16 * sqrt(pmax(precip_in, 0)))))
-  near <- as.numeric(difftime(kickoff, utc_time(as.character(obs_at)), units = "mins")); ifelse(grepl("rain", obs_wx) & !is.na(near) & near <= 90, 1, p) }
+  near <- as.numeric(difftime(kickoff, utc_time(as.character(obs_at)), units = "mins")); ifelse(grepl("rain", obs_air(obs_wx)) & !(obs_radar(obs_wx) %in% "none") & !is.na(near) & near <= 90, 1, p) }
 rain_points <- function(system, indoor, chance) { b <- unname(RAIN_DST[system]); if (is.na(b)) b <- 0; ifelse(indoor %in% 0 & !is.na(chance), b * (chance - RAIN_BASE), 0) }
+
+## ---- Radar over the stadium, a second source (Andrew 2026-12-23/24) ----
+## RainViewer (https://www.rainviewer.com/: free for personal use, no key, credit + link required: obs_txt shows both). One picture centred on the
+## stadium (zoom 7, its maximum; ~0.5 km per pixel), newest frame no older than 25 min. Colours -> dBZ with RainViewer's own colour table.
+## "rain" / "snow" = at least a quarter of the area within 3 km shows 15+ dBZ (light rain or more); else "none". NA (= not used) when anything
+## fails, a colour isn't in the table, or the picture is completely empty while the airport reports rain (a sign of missing radar data).
+RADAR <- list(api = Sys.getenv("RADAR_API", "https://api.rainviewer.com/public/weather-maps.json"),
+              table = Sys.getenv("RADAR_TABLE", "https://www.rainviewer.com/files/rainviewer_api_colors_table.csv"), km = 3, dbz = 15, share = 0.25, max_age = 25)
+radar_env <- new.env()
+radar_bytes <- function(url) { r <- curl::curl_fetch_memory(url, curl::new_handle(useragent = "dst-site weather check (github.com/andrew-w-schroeder/dst-site)", timeout = 15, followlocation = TRUE))
+  if (r$status_code != 200) stop("HTTP ", r$status_code, " from ", sub("^https?://([^/]+).*$", "\\1", url)); r$content }
+radar_setup <- function(now) {                      # frame list and colour table, once per run
+  if (!is.null(radar_env$tab)) return(invisible())
+  if (!requireNamespace("png", quietly = TRUE) && nzchar(Sys.getenv("GITHUB_ACTIONS"))) utils::install.packages("png", quiet = TRUE)
+  if (!requireNamespace("png", quietly = TRUE)) stop("R package png is not installed")
+  js <- jsonlite::fromJSON(rawToChar(radar_bytes(RADAR$api))); fr <- js$radar$past; if (is.null(fr) || !nrow(fr)) stop("no radar frames")
+  fr <- fr[which.max(fr$time), ]; at <- as.POSIXct(fr$time, origin = "1970-01-01", tz = "UTC")
+  if (as.numeric(difftime(now, at, units = "mins")) > RADAR$max_age) stop("newest radar frame is from ", format(at, "%H:%M"), " UTC")
+  x <- utils::read.csv(text = rawToChar(radar_bytes(RADAR$table)), check.names = FALSE, stringsAsFactors = FALSE, colClasses = "character", comment.char = "")
+  j <- which(trimws(names(x)) == "Universal Blue")[1]; if (is.na(j)) stop("no Universal Blue column in the colour table")
+  d <- suppressWarnings(as.numeric(x[[1]])); ok <- !is.na(d) & grepl("^#[0-9A-Fa-f]{8}$", trimws(x[[j]])); d <- d[ok]; h <- trimws(x[[j]])[ok]; if (length(d) < 50) stop("colour table not readable")
+  radar_env$tab <- data.frame(dbz = d, kind = ifelse(cumsum(c(0, diff(d) < 0)) == 0, "rain", "snow"), r = strtoi(substr(h, 2, 3), 16), g = strtoi(substr(h, 4, 5), 16), b = strtoi(substr(h, 6, 7), 16), a = strtoi(substr(h, 8, 9), 16))
+  radar_env$path <- paste0(js$host, fr$path); radar_env$at <- at; invisible() }
+radar_at <- function(lat, lon, now) {               # list(wx, dbz, empty)
+  radar_setup(now); im <- png::readPNG(radar_bytes(sprintf("%s/512/7/%.4f/%.4f/2/0_1.png", radar_env$path, lat, lon))); n <- dim(im)[1]
+  if (length(dim(im)) != 3 || dim(im)[3] < 3) stop("unexpected radar picture"); al <- if (dim(im)[3] == 4) im[, , 4] else matrix(1, n, dim(im)[2])
+  km <- 40075 * cos(lat * pi / 180) / 128 / n; q <- ceiling(RADAR$km / km); c0 <- n / 2 + 0.5; g <- expand.grid(y = seq(floor(c0 - q), ceiling(c0 + q)), x = seq(floor(c0 - q), ceiling(c0 + q)))
+  g <- as.matrix(g[(g$y - c0)^2 + (g$x - c0)^2 <= (RADAR$km / km)^2, ]); A <- round(255 * al[g]); ch <- vapply(1:3, \(k) round(255 * im[cbind(g, k)]), numeric(nrow(g)))
+  dbz <- rep(-32, nrow(g)); kind <- rep("", nrow(g)); T <- radar_env$tab[radar_env$tab$a > 0, ]
+  for (i in which(A > 0)) { e <- (T$r - ch[i, 1])^2 + (T$g - ch[i, 2])^2 + (T$b - ch[i, 3])^2 + (T$a - A[i])^2; j <- which.min(e); if (e[j] > 600) stop("a radar colour is not in the table"); dbz[i] <- T$dbz[j]; kind[i] <- T$kind[j] }
+  hit <- dbz >= RADAR$dbz
+  list(wx = if (mean(hit) >= RADAR$share) (if (mean(kind[hit] == "snow") > 0.5) "snow" else "rain") else "none", dbz = stats::median(dbz), empty = !any(al > 0)) }
+## the station report and the radar travel together as "light rain|radar:rain" (wx_latest) so the pages need no new columns
+obs_air <- function(x) { v <- sub("\\|radar:.*$", "", as.character(x)); ifelse(is.na(x) | !nzchar(v), NA_character_, v) }
+obs_radar <- function(x) ifelse(grepl("|radar:", x, fixed = TRUE), sub("^.*\\|radar:", "", as.character(x)), NA_character_)
 
 wx_observe <- function(stns, now) { for (z in stns) { o <- wx_observe1(z, now); if (!is.null(o)) return(c(o, stn = z)) }; NULL }
 
@@ -129,10 +165,13 @@ wx_update <- function(file, games, now, min_gap = 30, skip = nzchar(Sys.getenv("
   }
   if (length(left)) message("weather: no forecast after retries for ", paste(todo$game_id[left], collapse = ", "), " (stored values are used where there are any)")
   new <- dplyr::bind_rows(got)
-  if (nrow(new)) { new$obs_wx <- NA_character_; new$obs_at <- NA_character_; g <- todo[match(new$game_id, todo$game_id), ]
+  if (nrow(new)) { new$obs_wx <- NA_character_; new$obs_at <- NA_character_; new$radar <- NA_character_; new$radar_dbz <- NA_real_; new$radar_at <- NA_character_; g <- todo[match(new$game_id, todo$game_id), ]
     for (i in which(as.numeric(difftime(g$kickoff, now, units = "hours")) <= OBS_HOURS & g$stadium_id %in% names(WX_STATION))) {
       o <- tryCatch(wx_observe(WX_STATION[[g$stadium_id[i]]], now), error = function(e) NULL)
-      if (is.null(o)) message("weather: no station report for ", new$game_id[i]) else { new$obs_wx[i] <- o$wx; new$obs_at[i] <- o$at; message("weather: ", new$game_id[i], " at ", o$stn, ": ", o$wx) } } }
+      if (is.null(o)) message("weather: no station report for ", new$game_id[i]) else { new$obs_wx[i] <- o$wx; new$obs_at[i] <- o$at; message("weather: ", new$game_id[i], " at ", o$stn, ": ", o$wx) }
+      rd <- tryCatch(radar_at(g$lat[i], g$lon[i], now), error = function(e) { message("weather: no radar for ", new$game_id[i], " (", conditionMessage(e), ")"); NULL })
+      if (!is.null(rd) && rd$empty && grepl("rain|snow", new$obs_wx[i])) { message("weather: radar picture empty while the airport reports ", new$obs_wx[i], ": not used"); rd <- NULL }
+      if (!is.null(rd)) { new$radar[i] <- rd$wx; new$radar_dbz[i] <- rd$dbz; new$radar_at[i] <- iso_utc(radar_env$at); message("weather: ", new$game_id[i], " radar: ", rd$wx, " (median ", rd$dbz, " dBZ)") } } }
   if (nrow(new)) { hist <- dplyr::bind_rows(hist, new); dir.create(dirname(file), recursive = TRUE, showWarnings = FALSE)
                    utils::write.csv(hist, file, row.names = FALSE); message("weather: ", nrow(new), " forecasts from Open-Meteo") }
   else if (nrow(todo)) message("weather: no new forecasts (fetch failed) — using stored values")
@@ -144,7 +183,7 @@ wx_latest <- function(hist) {
   h <- dplyr::mutate(hist, t = utc_time(pulled_at), ko = utc_time(kickoff))
   h <- h[!is.na(h$t) & h$t < h$ko, ]
   h <- dplyr::ungroup(dplyr::slice_max(dplyr::group_by(h, game_id), t, n = 1, with_ties = FALSE))
-  dplyr::transmute(h, game_id, temp, wind, gust, precip_prob, precip_in, precip_max = dplyr::coalesce(precip_max, precip_in / 3), obs_wx = if ("obs_wx" %in% names(h)) obs_wx else NA_character_, obs_at = if ("obs_at" %in% names(h)) obs_at else NA_character_, wx_time = t)   # old rows: 3-h total / 3
+  dplyr::transmute(h, game_id, temp, wind, gust, precip_prob, precip_in, precip_max = dplyr::coalesce(precip_max, precip_in / 3), obs_wx = if (!"obs_wx" %in% names(h)) NA_character_ else if (!"radar" %in% names(h)) obs_wx else ifelse(is.na(radar) | !nzchar(radar), obs_wx, paste0(dplyr::coalesce(as.character(obs_wx), ""), "|radar:", radar)), obs_at = if ("obs_at" %in% names(h)) obs_at else NA_character_, wx_time = t)   # old rows: 3-h total / 3
 }
 # Rain intensity from the peak hourly rate in the rain window (NWS: light < 0.10 in/h, moderate 0.10–0.30, heavy > 0.30).
 # The forecast amount is one best-guess run, so "60% chance, light" is common; the chance says whether it rains at all.
@@ -163,9 +202,10 @@ wx_label <- function(indoor, temp, wind, gust, precip_prob, precip_max = NA, htm
     paste0(ifelse(is.na(temp), "", paste0(round(temp), "° · ")), w, ifelse(nzchar(g), paste0(" ", g), ""), ifelse(nzchar(r), paste0(" · ", r), ""), obs_txt(obs, obs_at, html))))
 }
 # " · raining at 7:54 PM (light)" from the last station report before kickoff; nothing when there is no report
-obs_txt <- function(obs, at, html = FALSE) { t <- utc_time(as.character(at)); tm <- ifelse(is.na(t), "", paste0(" at ", sub("^0", "", format(t, "%I:%M %p", tz = "America/New_York"))))
+obs_txt <- function(obs, at, html = FALSE) { rad <- obs_radar(obs); obs <- obs_air(obs); t <- utc_time(as.character(at)); tm <- ifelse(is.na(t), "", paste0(" at ", sub("^0", "", format(t, "%I:%M %p", tz = "America/New_York"))))
   k <- ifelse(grepl("rain", obs), "raining", ifelse(grepl("snow", obs), "snowing", ifelse(obs %in% "none", "dry", ""))); lv <- ifelse(grepl("light", obs), " (light)", ifelse(grepl("heavy", obs), " (heavy)", ""))
-  s <- ifelse(nzchar(k), paste0(k, tm, lv), ""); if (html) s <- ifelse(k %in% c("raining", "snowing"), wspan(s, ifelse(grepl("heavy", obs), "wx2", "wx1")), s); ifelse(nzchar(s), paste0(" · ", s), "") }
+  s <- ifelse(nzchar(k), paste0(k, tm, lv), ""); if (html) s <- ifelse(k %in% c("raining", "snowing"), wspan(s, ifelse(grepl("heavy", obs), "wx2", "wx1")), s); s <- ifelse(nzchar(s), paste0(" · ", s), "")
+  rk <- c(rain = "rain", snow = "snow", none = "clear")[rad]; nm <- if (html) '<a href="https://www.rainviewer.com/" title="Weather data by RainViewer">radar</a>' else "radar (RainViewer)"; paste0(s, ifelse(is.na(rk), "", paste0(" · ", nm, ": ", rk))) }
 
 ## ---- Tiers: optimal 1-D grouping (Jenks natural breaks by dynamic programming) ----
 # Returns tier (1 = best) and whether the drop into each tier is a clear break (gap > `clear`).

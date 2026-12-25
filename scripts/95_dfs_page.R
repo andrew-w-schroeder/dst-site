@@ -242,9 +242,9 @@ const v=r=>{const s=r.children[i].innerText.replace(/[$,%+*\\u{1F512}]/gu,"").tr
 DFS_HAS_RANK <- local({ v <- NULL; function() { if (is.null(v)) v <<- tryCatch(!is.null(readRDS(file.path(PROJ_DIR, "output/dfs/showdown/sd_live_spec.rds"))$rank), error = function(e) FALSE); v } })   # Andrew 2026-12-22
 dfs_subnav <- function(active, b) {
   it <- c(players = "Players", cash = "Cash (double-ups)", floor = "High floor (tournaments)", gpp = "High ceiling (top 1%)", max = "Max ceiling (top 0.01%)",
-          milly = "Millionaire (150)", showdown = "Showdown · Highest projected", showdown_cpt = "Showdown · Captain spread", showdown_mix = "Showdown · Winners' mix", showdown_mixall = "Showdown · Winners' mix all", showdown_mixall150 = "Showdown · Winners' mix all 150", showdown_model150 = "Showdown · Model 150 (test)", track = "Track record")   # showdown_cpt: Andrew 2026-11-09                    # milly: Andrew 2026-11-08                                   # showdown: 97s_sd_refresh.R (Andrew 2026-11-05)
+          milly = "Millionaire (150)", milly_top = "Millionaire 150 · Top finishes (test)", showdown = "Showdown · Highest projected", showdown_cpt = "Showdown · Captain spread", showdown_mix = "Showdown · Winners' mix", showdown_mixall = "Showdown · Winners' mix all", showdown_mixall150 = "Showdown · Winners' mix all 150", showdown_model150 = "Showdown · Model 150 (test)", track = "Track record")   # showdown_cpt: Andrew 2026-11-09                    # milly: Andrew 2026-11-08                                   # showdown: 97s_sd_refresh.R (Andrew 2026-11-05)
   hr <- c(players = paste0(b, "dfs/"), cash = paste0(b, "dfs/cash/"), floor = paste0(b, "dfs/floor/"), gpp = paste0(b, "dfs/gpp/"), max = paste0(b, "dfs/max/"),
-          milly = paste0(b, "dfs/milly/"), showdown = paste0(b, "dfs/showdown/"), showdown_cpt = paste0(b, "dfs/showdown-cpt/"), showdown_mix = paste0(b, "dfs/showdown-mix/"), showdown_mixall = paste0(b, "dfs/showdown-mixall/"), showdown_mixall150 = paste0(b, "dfs/showdown-mixall150/"), showdown_model150 = paste0(b, "dfs/showdown-model150/"), track = paste0(b, "dfs/track/"))
+          milly = paste0(b, "dfs/milly/"), milly_top = paste0(b, "dfs/milly-top/"), showdown = paste0(b, "dfs/showdown/"), showdown_cpt = paste0(b, "dfs/showdown-cpt/"), showdown_mix = paste0(b, "dfs/showdown-mix/"), showdown_mixall = paste0(b, "dfs/showdown-mixall/"), showdown_mixall150 = paste0(b, "dfs/showdown-mixall150/"), showdown_model150 = paste0(b, "dfs/showdown-model150/"), track = paste0(b, "dfs/track/"))
   if (!DFS_HAS_RANK()) { it <- it[names(it) != "showdown_model150"]; hr <- hr[names(hr) != "showdown_model150"] }   # no ranking model published yet: no dead link
   paste0('<div class="subnav">', paste0(sprintf('<a class="%s" href="%s">%s</a>', ifelse(names(it) == active, "on", ""), hr, it), collapse = ""), '</div>')
 }
@@ -257,9 +257,18 @@ DFS_LU_CSS <- '.lus{display:grid;grid-template-columns:repeat(auto-fill,minmax(4
 .kpis{display:flex;flex-wrap:wrap;gap:10px;margin:.6rem 0}.kpi{border:1px solid var(--bd);border-radius:8px;padding:8px 12px;min-width:150px}.kpi b{display:block;font-size:1.3rem}
 .kpi span{font-size:12px;color:var(--mut)}a.btn{display:inline-block;padding:8px 14px;border-radius:6px;background:var(--acc);color:#fff;text-decoration:none;font-weight:600;margin:.4rem 0}
 td.sl{font-weight:700;color:var(--mut);width:1%}'
+## "before you enter" box on the lineup pages (Andrew 2026-12-24): A = AVAIL rows (65), used = names in these lineups
+avail_box <- function(A, used = NULL) {
+  if (is.null(A)) return("<p class='s'><b>Availability check didn't run this time:</b> check that every player is active before you enter.</p>")
+  o <- A[A$kind == "out", ]; k <- A[A$kind == "check", ]; if (!is.null(used)) k <- k[k$player_name %in% used, ]
+  ln <- function(x) paste(vapply(unique(x$why), \(w) { y <- x[x$why == w, ]; sprintf("%s: <strong>%s</strong>", pp_esc(w), paste(sprintf("%s (%s, %s)", pp_esc(y$player_name), y$pos, y$team), collapse = ", ")) }, ""), collapse = ". ")
+  paste0('<div style="border:1px solid var(--bd);border-left:4px solid #d9822b;border-radius:6px;padding:8px 12px;max-width:1100px;margin:.6rem 0;font-size:13.5px"><strong>Before you enter.</strong> ',
+    if (nrow(o)) paste0("Left out of every lineup: ", ln(o), ". ") else "", if (nrow(k)) paste0("In these lineups, double-check: ", ln(k), ". ") else "Nobody in these lineups is flagged. ",
+    "Official inactives come out about 90 minutes before kickoff; refresh after that.</div>")
+}
 dfs_lineup_page <- function(P, kind) {
-  b <- P$site_base; LU <- P$lu; is_max <- kind == "max"; is_gpp <- kind %in% c("gpp", "max"); is_floor <- kind == "floor"; is_milly <- kind == "milly"
-  title <- c(cash = "Cash lineups (double-ups)", floor = "High-floor lineups", gpp = "High-ceiling lineups", max = "Max-ceiling lineups", milly = "Millionaire 150 lineups")[[kind]]
+  b <- P$site_base; LU <- P$lu; is_max <- kind == "max"; is_gpp <- kind %in% c("gpp", "max"); is_floor <- kind == "floor"; is_top <- kind == "milly_top"; is_milly <- kind == "milly" || is_top   # milly_top: Andrew 2026-12-24
+  title <- c(cash = "Cash lineups (double-ups)", floor = "High-floor lineups", gpp = "High-ceiling lineups", max = "Max-ceiling lineups", milly = "Millionaire 150 lineups", milly_top = "Millionaire 150 lineups: top finishes (test)")[[kind]]
   head <- paste0('<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">',
     sprintf("<title>DK %s %d wk %d</title>", title, P$season, P$week),
     '<style>:root{--bg:#fff;--fg:#1d1d1f;--mut:#666;--bd:#ddd;--th:#f3f3f5;--acc:#2b6cb0}
@@ -270,17 +279,17 @@ table{border-collapse:collapse;font-size:13px;white-space:nowrap}th,td{border:1p
     DFS_SUBNAV_CSS, DFS_LU_CSS, SITE_CSS, if (exists("DKFILL_CSS")) DKFILL_CSS else "", '</style>', if (exists("DKFILL_JS")) paste0("<script>", DKFILL_JS, "</script>") else "",
     '</head><body>', site_nav("dfs", b), dfs_subnav(kind, b),
     sprintf("<h1>DraftKings %s — %d week %d</h1>", title, P$season, P$week))
-  if (is.null(LU) || is.null(LU[[kind]]) || !nrow(LU[[kind]])) return(paste0(head, "<p>No lineups yet: they're built once DK salaries for the main slate are in (see the Players tab).</p></body></html>"))
+  if (is.null(LU) || is.null(LU[[kind]]) || !nrow(LU[[kind]])) return(paste0(head, "<p>No lineups yet: they're built once DK salaries for the main slate are in (see the Players tab)", if (is_top && !is.null(LU) && isTRUE(LU$frozen)) "; this week's slate had already started when this tab was added, so the first ones come next week" else "", ".</p></body></html>"))
   L <- LU[[kind]]; nl <- n_distinct(L$lineup)
   when <- paste0(if (isTRUE(LU$frozen)) "<b>Frozen at the slate's first kickoff</b> (built " else "Built ", pp_et(LU$built, "%a %b %d %I:%M %p"), " ET",
                  if (isTRUE(LU$frozen)) ")" else "; rebuilt at every refresh until the first kickoff, then frozen", ".")
-  csv <- sprintf("DK_%s_lineups_%d_wk%02d.csv", c(cash = "cash", floor = "high_floor", gpp = "tournament", max = "max_ceiling", milly = "millionaire_150")[[kind]], P$season, P$week)
+  csv <- sprintf("DK_%s_lineups_%d_wk%02d.csv", c(cash = "cash", floor = "high_floor", gpp = "tournament", max = "max_ceiling", milly = "millionaire_150", milly_top = "millionaire_150_top")[[kind]], P$season, P$week)
   kp <- function(v, l) sprintf('<div class="kpi"><b>%s</b><span>%s</span></div>', v, l)
   pt <- if (is_max) LU$port_max else LU$port; et <- format(100 * (LU$lines$gpp_top %||% 0.01))
   gq <- LU$lines$gcash_q %||% 0.76
   pc_lab <- sprintf("beats the field's %s percentile (Play-Action / Millionaire pay ~ the top %.0f%%)", paste0(round(100 * gq), "th"), 100 * (1 - gq))
-  pm <- LU$port_milly
-  kpis <- if (is_milly) paste0(kp(sprintf("%.0f of %d", LU$milly_n_cash %||% NA, nl), "expected to cash (simulated)"),
+  pm <- if (is_top) LU$port_milly_top else LU$port_milly
+  kpis <- if (is_milly) paste0(kp(sprintf("%.0f of %d", (if (is_top) LU$milly_top_n_cash else LU$milly_n_cash) %||% NA, nl), "expected to cash (simulated)"),
                              kp(dfs_pct(pm$any_top %||% NA, 0), sprintf("P(at least one of the %d in the top 1%%)", nl)), kp(dfs_pct(pm$any_top01 %||% NA, 0), "… in the top 0.1%"),
                              kp(dfs_pct(pm$any_elite %||% NA, 1), sprintf("… in the top %s%%", et)), kp(dfs_money(20 * nl), sprintf("entry fees ($20 x %d)", nl)),
                              kp(sprintf("%.0f%% vs %.0f%%", 100 * (pm$mean_own %||% NA), 100 * (pm$field_mean_own %||% NA)), "average ownership of our players vs the field's")) else
@@ -297,7 +306,13 @@ table{border-collapse:collapse;font-size:13px;white-space:nowrap}th,td{border:1p
            kp(sprintf("%.0f", LU$lines$cash_med), "double-up line, median DK points"))
   mr <- LU$max_recipe
   m1 <- LU$milly_recipe %||% list(n = 150, core_first = 0.6, max_share = 0.25)
-  how <- if (is_milly) paste0("For the DraftKings NFL Millionaire Maker ($20, up to 150 entries, $1M to 1st). Not entered yet: tracked on the Track record tab as if it were ($3,000 a week). ",
+  how <- if (is_top) paste0("<b>A test, on paper only.</b> A second 150 for the $20 Millionaire Maker, aimed at one very high finish instead of many small prizes. It doesn't replace the Millionaire (150) tab; ",
+      "the contest takes 150 entries per person, so you could enter one set or split them, not both in full. ",
+      "The 150 are chosen as a group: from about 5,000 candidate lineups, each pick is the one that most improves the group's best result across ", format((LU$milly_top_recipe %||% list(S = 6000))$S, big.mark = ","), " simulated weeks, ",
+      "so lineups that win in different ways are preferred. Every lineup differs from every other by at least 3 players, and nobody faces our own D/ST. ",
+      "Back-test on 58 real 2023–26 Millionaires against the Millionaire (150) tab: its best lineup came closer to the top 0.01% in 31 weeks and finished further away in 23 (not enough to rule out luck); a top-0.1% finish in 16 weeks vs 15 and a top-0.01% finish in 1 vs 1; ",
+      "27% of entries paid vs 37%; ROI with payouts capped at $10K per lineup −12% vs +12%. ",
+      "<b>The odds below are too high:</b> in the back-test the same simulation expected a top-0.1% finish in 23 weeks (16 happened) and a top-0.01% finish in 4 (1 happened).") else if (is_milly) paste0("For the DraftKings NFL Millionaire Maker ($20, up to 150 entries, $1M to 1st). Not entered yet: tracked on the Track record tab as if it were ($3,000 a week). ",
       "The ", nl, ": first ", round(m1$core_first * m1$n), " of the best projections with a QB stack (QB + at least one of his WR / TE) and nobody facing our own D/ST, then ",
       round(m1$max_share * m1$n), " Max-ceiling-recipe lineups (QB + 3 + a bring-back, at least $49.9K, aimed at each player's 90th percentile) with the highest ceilings, then the rest from the best projections again; ",
       "every lineup differs from every other by at least 3 players. Chosen in back-tests on 58 real 2023–26 Millionaires (150 lineups a week, real finishes and payouts, payouts capped at $10K per lineup ",
@@ -364,6 +379,7 @@ table{border-collapse:collapse;font-size:13px;white-space:nowrap}th,td{border:1p
                      ifelse(is.na(rr[2, ]), "", format(rr[2, ], big.mark = ","))), collapse = ""), "</tbody></table></div>") }
   paste0(head,
     sprintf("<p class='s'>%s %s</p>", when, how),
+    if (isTRUE(LU$frozen)) "" else avail_box(P$avail, unique(L$name)),
     if (exists("dk_fill_box")) dk_fill_box(list(list(label = title, lineups = dk_fill_lineups(L))), sprintf("these %d lineups", nl)) else "",
     sprintf('<p class="s">Not reserving? <a href="%s" download>New-lineups CSV (%d lineups)</a> for DK &rarr; Lineups &rarr; Upload Lineups (player IDs in QB, RB, RB, WR, WR, WR, TE, FLEX, DST order).</p>', csv, nl),
     '<div class="kpis">', kpis, '</div>', if (length(cards)) paste0('<div class="lus">', paste0(cards, collapse = ""), '</div>') else "",
@@ -399,22 +415,22 @@ td.p{color:var(--pos)}td.n{color:var(--neg)}tr.tot td{font-weight:600;background
   ## + Winners' mix ("showdown_mix", Andrew 2026-11-12)
   ## + Winners' mix all (20, Play-Action) and all 150 (the mini-MAX) (Andrew 2026-12-21)
   sd_many <- any(T$tab %in% c("showdown_cpt", "showdown_mix", "showdown_mixall", "showdown_mixall150", "showdown_rank150", "showdown_rank150p"))
-  cols <- tibble(tab = c("cash", "floor", "floor", "gpp", "gpp", "max", "max", "milly150", "showdown", "showdown_cpt", "showdown_mix", "showdown_mixall", "showdown_mixall150", "showdown_rank150", "showdown_rank150p"), contest = c("double-up", "pa", "milly", "pa", "milly", "pa", "milly", "milly", "sd_pa", "sd_pa", "sd_pa", "sd_pa", "sd_mm", "sd_mm", "sd_mm"),
-                 head = c("Cash (double-ups)", "High floor · PA", "High floor · Milly", "High ceiling · PA", "High ceiling · Milly", "Max ceiling · PA", "Max ceiling · Milly", "Millionaire 150",
+  cols <- tibble(tab = c("cash", "floor", "floor", "gpp", "gpp", "max", "max", "milly150", "milly150_top", "showdown", "showdown_cpt", "showdown_mix", "showdown_mixall", "showdown_mixall150", "showdown_rank150", "showdown_rank150p"), contest = c("double-up", "pa", "milly", "pa", "milly", "pa", "milly", "milly", "milly", "sd_pa", "sd_pa", "sd_pa", "sd_pa", "sd_mm", "sd_mm", "sd_mm"),
+                 head = c("Cash (double-ups)", "High floor · PA", "High floor · Milly", "High ceiling · PA", "High ceiling · Milly", "Max ceiling · PA", "Max ceiling · Milly", "Millionaire 150", "Millionaire 150 · Top (test)",
                           if (sd_many) "Showdown HP · PA" else "Showdown · PA", "Showdown CS · PA", "Showdown WM · PA", "Showdown WM all · PA", "Showdown WM all 150 · mini-MAX", "Showdown Model 150 · mini-MAX", "Showdown Model 150 free · mini-MAX"))
-  TAB_ORD <- c("Cash (double-ups)", "High floor", "High ceiling", "Max ceiling", "Millionaire (150)", "Showdown", "Showdown · Highest projected", "Showdown · Captain spread", "Showdown · Winners' mix", "Showdown · Winners' mix all", "Showdown · Winners' mix all 150", "Showdown · Model 150 (test)", "Showdown · Model 150, no diversity rule")
+  TAB_ORD <- c("Cash (double-ups)", "High floor", "High ceiling", "Max ceiling", "Millionaire (150)", "Millionaire 150 · Top finishes (test)", "Showdown", "Showdown · Highest projected", "Showdown · Captain spread", "Showdown · Winners' mix", "Showdown · Winners' mix all", "Showdown · Winners' mix all 150", "Showdown · Model 150 (test)", "Showdown · Model 150, no diversity rule")
   if (!any(T$tab == "showdown")) cols <- cols[cols$tab != "showdown", ]
   if (!any(T$tab == "showdown_cpt")) cols <- cols[cols$tab != "showdown_cpt", ]
   if (!any(T$tab == "showdown_mix")) cols <- cols[cols$tab != "showdown_mix", ]
   for (tb in c("showdown_mixall", "showdown_mixall150", "showdown_rank150", "showdown_rank150p")) if (!any(T$tab == tb)) cols <- cols[cols$tab != tb, ]
-  if (!any(T$tab == "milly150")) cols <- cols[cols$tab != "milly150", ]
+  for (tb in c("milly150", "milly150_top")) if (!any(T$tab == tb)) cols <- cols[cols$tab != tb, ]
   cell <- function(r) if (is.na(r)) "<td></td>" else sprintf("<td class='%s'>%+.0f%%</td>", if (r >= 0) "p" else "n", 100 * r)
   agg <- function(d) vapply(seq_len(nrow(cols)), \(j) { x <- d[d$tab == cols$tab[j] & d$contest == cols$contest[j], ]; if (!nrow(x)) NA_real_ else sum(x$won) / sum(x$fees) - 1 }, 0)
   wk <- sort(unique(T$week))
   rows <- vapply(wk, \(w) { d <- T[T$week == w, ]; src <- if (any(d$source == "live")) "live" else d$source[1]
     big <- function(x) c(if (any(x$top001, na.rm = TRUE)) "top 0.01%", if (any(x$top01 & !x$top001, na.rm = TRUE)) "top 0.1%")
-    hit <- tibble(t = paste(c(big(d |> filter(contest != "double-up", !tab %in% c("showdown", "showdown_cpt", "showdown_mix", "showdown_mixall", "showdown_mixall150", "showdown_rank150", "showdown_rank150p", "milly150"))),
-                              sub("^", "Milly 150 ", big(d |> filter(tab == "milly150"))), sub("^", if (sd_many) "Showdown HP " else "Showdown ", big(d |> filter(tab == "showdown"))),
+    hit <- tibble(t = paste(c(big(d |> filter(contest != "double-up", !tab %in% c("showdown", "showdown_cpt", "showdown_mix", "showdown_mixall", "showdown_mixall150", "showdown_rank150", "showdown_rank150p", "milly150", "milly150_top"))),
+                              sub("^", "Milly 150 ", big(d |> filter(tab == "milly150"))), sub("^", "Milly 150 top ", big(d |> filter(tab == "milly150_top"))), sub("^", if (sd_many) "Showdown HP " else "Showdown ", big(d |> filter(tab == "showdown"))),
                               sub("^", "Showdown CS ", big(d |> filter(tab == "showdown_cpt"))), sub("^", "Showdown WM ", big(d |> filter(tab == "showdown_mix"))),
                               sub("^", "Showdown WM all ", big(d |> filter(tab == "showdown_mixall"))), sub("^", "Showdown WM all 150 ", big(d |> filter(tab == "showdown_mixall150"))),
                               sub("^", "Showdown Model 150 ", big(d |> filter(tab == "showdown_rank150"))), sub("^", "Showdown Model 150 free ", big(d |> filter(tab == "showdown_rank150p")))), collapse = ", "))
@@ -466,7 +482,7 @@ td.p{color:var(--pos)}td.n{color:var(--neg)}tr.tot td{font-weight:600;background
         "<b>backfill</b> = every flagship game (primetime or not) through week %d, with projections fitted without that season; <b>live</b> (from week %d) = the Showdown tab's lineups frozen at kickoff, which it posts for primetime games and games alone in their kickoff slot. ",
         "Scored on the real contest the same way. Updated %s.</p>"), SDT$live_from[["week"]] - 1, SDT$live_from[["week"]], format(SDT$built, "%b %d")) else "",
       if (!is.null(M150$track) && nrow(M150$track)) sprintf(paste0("<p class='s'><b>Millionaire 150</b> = the Millionaire (150) tab's build as if entered: 150 lineups in the $20 Millionaire Maker ($3,000 a week; not actually entered). ",
-        "<b>backfill</b> = earlier weeks rebuilt the same way from that week's pre-game data (models fitted without that season)%s; <b>live</b> = the tab's lineups frozen at the first kickoff. Real finishes and payouts (our 150 take separate places). Updated %s.</p>"),
+        "<b>backfill</b> = earlier weeks rebuilt the same way from that week's pre-game data (models fitted without that season)%s; <b>live</b> = the tab's lineups frozen at the first kickoff. Real finishes and payouts (our 150 take separate places). Updated %s.", if (any(T$tab == "milly150_top")) " <b>Top (test)</b> = the Top finishes tab: 150 lineups chosen as a group for one very high finish, same contest; its earlier weeks come from the back-test that picked it, and weeks between that test and the tab's start aren't scored." else "", "</p>"),
         if (!is.null(M150$live_from)) sprintf(" through week %d", M150$live_from[["week"]] - 1) else "", format(M150$built, "%b %d")) else ""),
     "<h2>Week by week</h2><div class='tw'><table><thead><tr><th class='l'>Week</th><th class='l'>Lineups</th>", paste0("<th>", cols$head, "</th>", collapse = ""), "<th class='l'>Big finishes</th></tr></thead><tbody>",
     paste(rows, collapse = ""), tot_pre, tot, "</tbody></table></div>",

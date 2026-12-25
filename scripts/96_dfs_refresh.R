@@ -65,6 +65,7 @@ cur <- if (ok65 && !is.null(E$cur) && nrow(E$cur)) E$cur else tibble()
 games <- if (!is.null(E$games)) E$games else readRDS(file.path(PROJ_DIR, "output/players_site", sprintf("bundle_%d_wk%02d.rds", SEASON, WEEK)))$games |> mutate(ko = utc(kickoff_utc))
 imp <- if (!is.null(E$imp)) E$imp else tibble(game_id = character(), team = character(), implied = numeric(), spread = numeric())
 Bp <- if (ok65 && !is.null(E$B)) E$B else readRDS(file.path(PROJ_DIR, "output/players_site", sprintf("bundle_%d_wk%02d.rds", SEASON, WEEK)))   # E$B: with 65's team moves
+AVAIL <- if (ok65 && !is.null(E$AVAIL)) E$AVAIL else NULL                       # who was left out / needs a double-check (65; Andrew 2026-12-24)
 message(sprintf("dfs: %d player rows from the Players page's projections", nrow(cur)))
 
 ## ---- 2. DK main-slate salaries ----
@@ -288,13 +289,14 @@ if (file.exists(OPT_RDS) && (started || nzchar(Sys.getenv("NO_OPT")))) { LU <- r
   LU <- c(R, list(built = NOW, frozen = FALSE)); saveRDS(LU, OPT_RDS)
 }, error = function(e) message("dfs: optimizer failed — ", conditionMessage(e)))
 if (!is.null(LU)) {
-  for (kd in c("cash", "floor", "gpp", "max", "milly")) dir.create(file.path(SITE_DIR, "dfs", kd), recursive = TRUE, showWarnings = FALSE)
+  for (kd in c("cash", "floor", "gpp", "max", "milly", "milly-top")) dir.create(file.path(SITE_DIR, "dfs", kd), recursive = TRUE, showWarnings = FALSE)
   if (!exists("dk_upload_csv")) source(file.path(PROJ_DIR, "scripts/dfs_opt.R"))
   dk_upload_csv(LU$cash, file.path(SITE_DIR, "dfs", "cash", sprintf("DK_cash_lineups_%d_wk%02d.csv", SEASON, WEEK)))
   dk_upload_csv(LU$gpp, file.path(SITE_DIR, "dfs", "gpp", sprintf("DK_tournament_lineups_%d_wk%02d.csv", SEASON, WEEK)))
   if (!is.null(LU$max)) dk_upload_csv(LU$max, file.path(SITE_DIR, "dfs", "max", sprintf("DK_max_ceiling_lineups_%d_wk%02d.csv", SEASON, WEEK)))
   if (!is.null(LU$floor)) dk_upload_csv(LU$floor, file.path(SITE_DIR, "dfs", "floor", sprintf("DK_high_floor_lineups_%d_wk%02d.csv", SEASON, WEEK)))
   if (!is.null(LU$milly) && nrow(LU$milly)) dk_upload_csv(LU$milly, file.path(SITE_DIR, "dfs", "milly", sprintf("DK_millionaire_150_lineups_%d_wk%02d.csv", SEASON, WEEK)))
+  if (!is.null(LU$milly_top) && nrow(LU$milly_top)) dk_upload_csv(LU$milly_top, file.path(SITE_DIR, "dfs", "milly-top", sprintf("DK_millionaire_150_top_lineups_%d_wk%02d.csv", SEASON, WEEK)))   # Andrew 2026-12-24
 }
 
 ## ---- 6. Page + table ----
@@ -303,15 +305,16 @@ last_pull <- if (nrow(cur) && "t" %in% names(cur) && any(!is.na(cur$t))) max(cur
 P <- list(season = SEASON, week = WEEK, now = NOW, rows = rows, spec = S, slate = slate, site_base = SITE_BASE,
           sal_time = if (!is.null(sal) && nrow(sal)) utc(max(sal$pulled_at)) else as.POSIXct(NA), sal_src = sal_src,
           last_pull = last_pull, n_locked = if (!is.null(slate)) sum(slate$ko <= NOW) else 0L, n_slate = if (!is.null(slate)) nrow(slate) else nrow(games),
-          n_unmatched = n_unm, dk_err = if (is.null(sal)) dk_err else NA_character_, lu = LU, own_src = own_src)
+          n_unmatched = n_unm, dk_err = if (is.null(sal)) dk_err else NA_character_, lu = LU, own_src = own_src,
+          avail = if (is.null(AVAIL)) NULL else AVAIL |> filter(game_id %in% slate_games, isTRUE(LU$frozen) == FALSE))
 html <- dfs_page(P)
 P$track <- tryCatch(readRDS(file.path(PROJ_DIR, "output/dfs/dfs_track.rds")), error = function(e) NULL)      # 98b_dfs_track.R (published by site_publish.R)
 P$sd_track <- tryCatch(readRDS(file.path(PROJ_DIR, "output/dfs/showdown/sd_track.rds")), error = function(e) NULL)   # 98s_sd_track.R: Showdown rows (Andrew 2026-11-05)
 P$m150_track <- { f <- file.path(PROJ_DIR, "output/dfs/milly150_track.rds"); if (file.exists(f)) tryCatch(readRDS(f), error = function(e) NULL) }      # 98m_milly150_track.R (Andrew 2026-11-08)
 dir.create(file.path(SITE_DIR, "dfs", "track"), recursive = TRUE, showWarnings = FALSE)
 writeLines(dfs_track_page(P), file.path(SITE_DIR, "dfs", "track", "index.html"))
-for (kind in c("cash", "floor", "gpp", "max", "milly")) { dir.create(file.path(SITE_DIR, "dfs", kind), recursive = TRUE, showWarnings = FALSE)
-  writeLines(dfs_lineup_page(P, kind), file.path(SITE_DIR, "dfs", kind, "index.html")) }
+for (kind in c("cash", "floor", "gpp", "max", "milly", "milly_top")) { kdir <- file.path(SITE_DIR, "dfs", sub("_", "-", kind)); dir.create(kdir, recursive = TRUE, showWarnings = FALSE)
+  writeLines(dfs_lineup_page(P, kind), file.path(kdir, "index.html")) }
 dir.create(file.path(SITE_DIR, "dfs", "archive"), recursive = TRUE, showWarnings = FALSE)
 arch_name <- sprintf("dfs_%d_wk%02d.html", SEASON, WEEK)
 writeLines(html, file.path(SITE_DIR, "dfs", "index.html")); writeLines(html, file.path(SITE_DIR, "dfs", "archive", arch_name))
