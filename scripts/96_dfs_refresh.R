@@ -307,6 +307,15 @@ P <- list(season = SEASON, week = WEEK, now = NOW, rows = rows, spec = S, slate 
           last_pull = last_pull, n_locked = if (!is.null(slate)) sum(slate$ko <= NOW) else 0L, n_slate = if (!is.null(slate)) nrow(slate) else nrow(games),
           n_unmatched = n_unm, dk_err = if (is.null(sal)) dk_err else NA_character_, lu = LU, own_src = own_src,
           avail = if (is.null(AVAIL)) NULL else AVAIL |> filter(game_id %in% slate_games, isTRUE(LU$frozen) == FALSE))
+## late swap (Andrew 2026-12-24): lineups freeze at the slate's first kickoff, but DK lets you swap anyone whose own game hasn't started. In the frozen
+## lineups: skill players of later games who are now ruled out or have lost their projection (DJ Moore wk 6: scratched for a 4:25 game)
+P$late <- NULL
+if (isTRUE(LU$frozen) && nrow(cur)) tryCatch({
+  on <- cur |> filter(include %in% TRUE); lk <- games |> filter(ko > NOW)
+  P$late <- bind_rows(lapply(intersect(c("cash", "floor", "gpp", "max", "milly", "milly_top"), names(LU)), \(k) { L <- LU[[k]]; if (is.null(L) || !nrow(L)) return(NULL)
+    L |> filter(pos != "DST", team %in% c(lk$home_team, lk$away_team), !paste(name_key(name), team) %in% paste(name_key(on$player_name), on$team)) |> transmute(kind = k, name, pos, team, lineup) }))
+  if (nrow(P$late)) message("dfs: LATE SWAP: ", paste(unique(P$late$name), collapse = ", "))
+}, error = function(e) message("dfs: late-swap check - ", conditionMessage(e)))
 html <- dfs_page(P)
 P$track <- tryCatch(readRDS(file.path(PROJ_DIR, "output/dfs/dfs_track.rds")), error = function(e) NULL)      # 98b_dfs_track.R (published by site_publish.R)
 P$sd_track <- tryCatch(readRDS(file.path(PROJ_DIR, "output/dfs/showdown/sd_track.rds")), error = function(e) NULL)   # 98s_sd_track.R: Showdown rows (Andrew 2026-11-05)

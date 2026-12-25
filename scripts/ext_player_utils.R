@@ -245,7 +245,7 @@ xp_attach <- function(file, players, team_ko) {
 # Injury report for QB / RB / WR / TE (Andrew 2026-09-29), same sources and rule as starters.R (QBs, kickers):
 #   report  : nflverse injuries_<season>.rds, the official NFL injury report (practice Wed-Fri, game status Fri/Sat)
 #   sleeper : api.sleeper.app/v1/players/nfl, injury status for every player (one call)
-# Status: IR / PUP / NFI / suspended from any source; otherwise the official game status once it exists this
+# Status: IR / PUP / NFI / suspended from any source; Out / Doubtful from Sleeper when the report says Questionable; otherwise the official game status once it exists this
 # week; before that Out / Doubtful from Sleeper; otherwise Questionable if either says so. Each refresh appends a
 # snapshot to data/players/injury_<season>_wk<ww>.csv; each player keeps his last status before kickoff (a game
 # with no pre-kickoff snapshot, e.g. a week published late, uses the official report only).
@@ -274,12 +274,15 @@ out_override <- function(file, season, week) {
   if (nrow(x)) tibble::tibble(key = name_key(x$player), team = xp_team(toupper(x$team)), note = x$note) else NULL
 }
 ## to double-check (shown, still used): on the practice squad in this week's roster file; Questionable; Sleeper dropped his projection
-avail_checks <- function(cur, roster, week, xp_file) {
+avail_checks <- function(cur, roster, week, xp_file, live = NULL) {
   out <- list(); add <- function(i, why) if (length(i)) out[[length(out) + 1]] <<- tibble::tibble(gsis_id = cur$gsis_id[i], why = why)
   if (!is.null(roster) && "status" %in% names(roster)) { r <- roster[roster$gsis_id %in% cur$gsis_id, ]
     for (id in unique(r$gsis_id[r$status %in% "DEV" & r$week == week])) { up <- sort(unique(r$week[r$gsis_id == id & r$status %in% "ACT" & r$week < week]))
       add(which(cur$gsis_id == id), paste0("on the practice squad when this week's rosters were loaded", if (length(up)) sprintf(" (was active in week%s %s)", if (length(up) > 1) "s" else "", paste(up, collapse = ", ")) else "", ": plays only if called up or signed")) } }
   if ("inj_status" %in% names(cur)) add(which(cur$inj_status %in% "Questionable"), "listed as questionable")
+  if (!is.null(live) && nrow(live)) { b <- live |> dplyr::group_by(game_id) |> dplyr::filter(t == max(t)) |> dplyr::group_by(game_id, player) |> dplyr::summarise(nb = max(n_books, na.rm = TRUE), .groups = "drop_last") |>
+      dplyr::mutate(med = stats::median(nb)) |> dplyr::ungroup() |> dplyr::filter(nb <= 2, med >= 6)          # few books list him while the others are fully priced
+    j <- match(paste(cur$game_id, name_key(cur$player_name)), paste(b$game_id, name_key(b$player))); for (i in which(!is.na(j))) add(i, sprintf("only %d sportsbook%s his props", b$nb[j[i]], if (b$nb[j[i]] == 1) " has" else "s have")) }
   if (file.exists(xp_file)) { x <- utils::read.csv(xp_file, stringsAsFactors = FALSE); x <- x[x$source == "Sleeper", ]; x$t <- as.POSIXct(sub("Z$", "", x$pulled_at), format = "%Y-%m-%dT%H:%M:%S", tz = "UTC"); x$key <- name_key(x$name)
     ck <- name_key(cur$player_name); for (i in seq_along(ck)) { z <- x[x$t < cur$ko[i], ]; if (!nrow(z)) next; h <- z[z$key == ck[i] & z$pos == cur$pos[i], ]; if (!nrow(h)) next
       if (max(h$t) < max(z$t) && max(h$pts_ppr, na.rm = TRUE) >= 3 && as.numeric(difftime(cur$ko[i], max(z$t), units = "hours")) <= 48) add(i, "Sleeper has taken down his projection") } }
@@ -360,7 +363,9 @@ inj_attach <- function(file, players) {
     rep = dplyr::first(status[source == "report"]), slp = dplyr::first(status[source == "sleeper"]),
     prac = dplyr::first(practice[source == "report"]), inj = dplyr::coalesce(dplyr::first(injury[source == "report"]), dplyr::first(injury[source == "sleeper"])),
     .groups = "drop") |>
-    dplyr::mutate(inj_status = dplyr::case_when(rep %in% INJ_HARD ~ rep, slp %in% INJ_HARD ~ slp, !is.na(rep) ~ rep,
+    dplyr::mutate(inj_status = dplyr::case_when(rep %in% INJ_HARD ~ rep, slp %in% INJ_HARD ~ slp,
+                                                rep %in% "Questionable" & slp %in% c("Out", "Doubtful") ~ slp,   # game-day news beats Friday's report (Andrew 2026-12-24: Josh Jacobs wk 12; 0 of 51 such players played, 2026 wk 3-15)
+                                                !is.na(rep) ~ rep,
                                                 slp %in% c("Out", "Doubtful") ~ slp, slp %in% "Questionable" ~ "Questionable", TRUE ~ NA_character_),
                   inj_out = inj_status %in% c("Out", "Doubtful", INJ_HARD),
                   inj_badge = ifelse(is.na(inj_status), "", unname(INJ_ABBR[inj_status])),

@@ -351,7 +351,7 @@ if (nrow(cur)) tryCatch({
   i <- which(!is.na(why))
   if (length(i)) { cur$inj_status[i] <- "Out"; cur$inj_out[i] <- TRUE; cur$inj_badge[i] <- "O"; cur$inj_detail[i] <- why[i]; cur$include[i] <- FALSE
     AVAIL <- bind_rows(AVAIL, cur[i, ][shown[i], ] |> transmute(game_id, gsis_id, player_name, pos, team, kind = "out", why = why[i][shown[i]])) }
-  cc <- cur |> filter(include %in% TRUE); ck <- avail_checks(cc, B$roster, WEEK, XP_CSV)
+  cc <- cur |> filter(include %in% TRUE); ck <- avail_checks(cc, B$roster, WEEK, XP_CSV, live)
   if (!is.null(ck)) AVAIL <- bind_rows(AVAIL, cc |> select(game_id, gsis_id, player_name, pos, team) |> inner_join(ck, by = "gsis_id") |> mutate(kind = "check"))
   for (z in which(AVAIL$kind == "out")) message("players: LEFT OUT: ", AVAIL$player_name[z], " (", AVAIL$team[z], "): ", AVAIL$why[z])
   message(sprintf("players: availability: %d left out, %d to double-check", sum(AVAIL$kind == "out"), sum(AVAIL$kind == "check")))

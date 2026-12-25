@@ -266,6 +266,13 @@ avail_box <- function(A, used = NULL) {
     if (nrow(o)) paste0("Left out of every lineup: ", ln(o), ". ") else "", if (nrow(k)) paste0("In these lineups, double-check: ", ln(k), ". ") else "Nobody in these lineups is flagged. ",
     "Official inactives come out about 90 minutes before kickoff; refresh after that.</div>")
 }
+## after the freeze: players of games still to start who are out now, and the lineups they are in
+late_box <- function(X, kind) {
+  if (is.null(X) || !nrow(X)) return(""); X <- X[X$kind == kind, ]; if (!nrow(X)) return("")
+  paste0('<div style="border:1px solid var(--bd);border-left:4px solid #b42318;border-radius:6px;padding:8px 12px;max-width:1100px;margin:.6rem 0;font-size:13.5px"><strong>Late swap needed.</strong> ',
+    paste(vapply(unique(X$name), \(n) { y <- X[X$name == n, ]; l <- sort(unique(y$lineup)); sprintf("<strong>%s</strong> (%s, %s) has been ruled out or lost his props: lineup%s %s", pp_esc(n), y$pos[1], y$team[1], if (length(l) > 1) "s" else "",
+      if (length(l) > 25) sprintf("%s and %d more", paste(l[1:25], collapse = ", "), length(l) - 25) else paste(l, collapse = ", ")) }, ""), collapse = ". "), ". On DraftKings you can still swap him until his own game kicks off.</div>")
+}
 dfs_lineup_page <- function(P, kind) {
   b <- P$site_base; LU <- P$lu; is_max <- kind == "max"; is_gpp <- kind %in% c("gpp", "max"); is_floor <- kind == "floor"; is_top <- kind == "milly_top"; is_milly <- kind == "milly" || is_top   # milly_top: Andrew 2026-12-24
   title <- c(cash = "Cash lineups (double-ups)", floor = "High-floor lineups", gpp = "High-ceiling lineups", max = "Max-ceiling lineups", milly = "Millionaire 150 lineups", milly_top = "Millionaire 150 lineups: top finishes (test)")[[kind]]
@@ -379,7 +386,7 @@ table{border-collapse:collapse;font-size:13px;white-space:nowrap}th,td{border:1p
                      ifelse(is.na(rr[2, ]), "", format(rr[2, ], big.mark = ","))), collapse = ""), "</tbody></table></div>") }
   paste0(head,
     sprintf("<p class='s'>%s %s</p>", when, how),
-    if (isTRUE(LU$frozen)) "" else avail_box(P$avail, unique(L$name)),
+    if (isTRUE(LU$frozen)) late_box(P$late, kind) else avail_box(P$avail, unique(L$name)),
     if (exists("dk_fill_box")) dk_fill_box(list(list(label = title, lineups = dk_fill_lineups(L))), sprintf("these %d lineups", nl)) else "",
     sprintf('<p class="s">Not reserving? <a href="%s" download>New-lineups CSV (%d lineups)</a> for DK &rarr; Lineups &rarr; Upload Lineups (player IDs in QB, RB, RB, WR, WR, WR, TE, FLEX, DST order).</p>', csv, nl),
     '<div class="kpis">', kpis, '</div>', if (length(cards)) paste0('<div class="lus">', paste0(cards, collapse = ""), '</div>') else "",
