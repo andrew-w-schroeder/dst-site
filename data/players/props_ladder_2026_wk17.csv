@@ -1004,3 +1004,33 @@
 "2027-01-01T23:12:58Z","2026_17_PIT_TEN","player_rush_yds","Drew Allar",9,1
 "2027-01-01T23:12:58Z","2026_17_PIT_TEN","player_rush_yds","Jaylen Warren",9,1
 "2027-01-01T23:12:58Z","2026_17_PIT_TEN","player_rush_yds","Rico Dowdle",9,1
+"2027-01-02T00:19:45Z","2026_17_BUF_MIA","player_pass_tds","Kyle McCord",9,1
+"2027-01-02T00:19:45Z","2026_17_BUF_MIA","player_pass_yds","Kyle McCord",9,1
+"2027-01-02T00:19:45Z","2026_17_BUF_MIA","player_reception_yds","Caleb Douglas",9,1
+"2027-01-02T00:19:45Z","2026_17_BUF_MIA","player_reception_yds","Chris Bell",9,1
+"2027-01-02T00:19:45Z","2026_17_BUF_MIA","player_reception_yds","Greg Dulcich",8,1
+"2027-01-02T00:19:45Z","2026_17_BUF_MIA","player_reception_yds","James Cook",8,2
+"2027-01-02T00:19:45Z","2026_17_BUF_MIA","player_reception_yds","Kevin Coleman Jr.",8,1
+"2027-01-02T00:19:45Z","2026_17_BUF_MIA","player_reception_yds","Ty Johnson",7,2
+"2027-01-02T00:19:45Z","2026_17_BUF_MIA","player_receptions","Caleb Douglas",7,1
+"2027-01-02T00:19:45Z","2026_17_BUF_MIA","player_receptions","Chris Bell",7,1
+"2027-01-02T00:19:45Z","2026_17_BUF_MIA","player_receptions","Greg Dulcich",7,1
+"2027-01-02T00:19:45Z","2026_17_BUF_MIA","player_receptions","Kevin Coleman Jr.",7,1
+"2027-01-02T00:19:45Z","2026_17_BUF_MIA","player_receptions","Ollie Gordon II",6,1
+"2027-01-02T00:19:45Z","2026_17_BUF_MIA","player_receptions","Ty Johnson",6,1
+"2027-01-02T00:19:45Z","2026_17_BUF_MIA","player_rush_yds","Josh Allen",9,2
+"2027-01-02T00:19:45Z","2026_17_BUF_MIA","player_rush_yds","Kaytron Allen",7,1
+"2027-01-02T00:19:45Z","2026_17_BUF_MIA","player_rush_yds","Kyle McCord",9,1
+"2027-01-02T00:19:45Z","2026_17_BUF_MIA","player_rush_yds","Ollie Gordon II",9,1
+"2027-01-02T00:19:45Z","2026_17_BUF_MIA","player_rush_yds","Ray Davis",8,1
+"2027-01-02T00:19:45Z","2026_17_PHI_SF","player_pass_tds","Brock Purdy",8,1
+"2027-01-02T00:19:45Z","2026_17_PHI_SF","player_pass_yds","Tanner McKee",8,1
+"2027-01-02T00:19:45Z","2026_17_PHI_SF","player_reception_yds","Dallas Goedert",8,1
+"2027-01-02T00:19:45Z","2026_17_PHI_SF","player_reception_yds","Keenan Allen",7,1
+"2027-01-02T00:19:45Z","2026_17_PHI_SF","player_reception_yds","Makai Lemon",8,1
+"2027-01-02T00:19:45Z","2026_17_PHI_SF","player_receptions","Dallas Goedert",7,1
+"2027-01-02T00:19:45Z","2026_17_PHI_SF","player_receptions","Keenan Allen",6,1
+"2027-01-02T00:19:45Z","2026_17_PHI_SF","player_receptions","Makai Lemon",7,1
+"2027-01-02T00:19:45Z","2026_17_PHI_SF","player_rush_yds","AJ Dillon",8,1
+"2027-01-02T00:19:45Z","2026_17_PHI_SF","player_rush_yds","James Jordan",7,1
+"2027-01-02T00:19:45Z","2026_17_PHI_SF","player_rush_yds","Tank Bigsby",8,1
